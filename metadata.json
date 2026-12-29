@@ -1,0 +1,6 @@
+{
+  "name": "Suprabhat Children's Academy — Official Website",
+  "description": "Official CBSE affiliated school website for Suprabhat Children's Academy, Nayansand, Gaurabadshahpur, Jaunpur (Affiliation No. 2133192). Admissions Open for Session 2027-28.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

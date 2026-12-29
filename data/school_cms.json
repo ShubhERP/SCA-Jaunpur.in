@@ -1,0 +1,129 @@
+{
+  "branding": {
+    "logoUrl": "/src/assets/school/crest.png",
+    "heroCampusUrl": "/src/assets/school/campus_1.jpg",
+    "managerPhotoUrl": "/src/assets/school/manager.jpg",
+    "principalPhotoUrl": "/src/assets/school/principal.jpg",
+    "managerName": "Mr. Rohit Pratap Pal",
+    "principalName": "Mr. Rajreet Pal"
+  },
+  "gallery": [
+    {
+      "id": "campus-main",
+      "title": "Academic Building & Green Lawn",
+      "category": "Campus",
+      "caption": "Suprabhat Children’s Academy campus at Nayansand, Gaurabadshahpur, Jaunpur.",
+      "image": "/src/assets/school/campus_1.jpg",
+      "date": "2025-02-15"
+    },
+    {
+      "id": "campus-aerial",
+      "title": "Two-Wing Campus & Courtyard",
+      "category": "Campus",
+      "caption": "Spacious airy corridors and enclosed playground for safe student movement.",
+      "image": "/src/assets/school/campus_2.jpg",
+      "date": "2025-01-20"
+    },
+    {
+      "id": "classroom-session",
+      "title": "Classroom Learning Session",
+      "category": "Academics",
+      "caption": "Focused student batches in our bright, disciplined classrooms.",
+      "image": "/src/assets/school/campus_3.jpg",
+      "date": "2025-01-10"
+    },
+    {
+      "id": "annual-sports-day",
+      "title": "Annual Sports Day Celebration",
+      "category": "Sports",
+      "caption": "Faculty and students celebrating trophies and athletic excellence on campus.",
+      "image": "/src/assets/school/annual_sports.jpg",
+      "date": "2024-11-29"
+    },
+    {
+      "id": "annual-function",
+      "title": "Annual Cultural Function",
+      "category": "Events",
+      "caption": "Stage performances, awards, and parent community celebration at SCA.",
+      "image": "/src/assets/school/annual_function.jpg",
+      "date": "2024-02-14"
+    },
+    {
+      "id": "smart-board-lab",
+      "title": "Composite Science Lab",
+      "category": "Labs",
+      "caption": "Students conducting practical experiments with dedicated lab apparatus.",
+      "image": "/src/assets/school/lab_real.jpg",
+      "date": "2025-02-01"
+    },
+    {
+      "id": "reading-library",
+      "title": "Central School Library",
+      "category": "Academics",
+      "caption": "Quiet reading room stocked with NCERT guides, literature, and periodicals.",
+      "image": "/src/assets/school/library_real.jpg",
+      "date": "2025-01-18"
+    },
+    {
+      "id": "campus-playground",
+      "title": "Volleyball & Athletics Ground",
+      "category": "Sports",
+      "caption": "Students practicing outdoor sports in front of the main academic block.",
+      "image": "/src/assets/school/playground_real.jpg",
+      "date": "2025-01-12"
+    }
+  ],
+  "transferCertificates": [
+    {
+      "id": "tc-1",
+      "admissionNo": "SCA-1042",
+      "tcNo": "TC/2025-26/042",
+      "studentName": "Utkarsh Yadav",
+      "fatherName": "Mr. Rajesh Yadav",
+      "motherName": "Mrs. Sunita Yadav",
+      "dob": "2011-07-14",
+      "classLeft": "Class VIII",
+      "issueDate": "2026-04-08",
+      "session": "2025-26",
+      "status": "Verified",
+      "remarks": "Passed & Promoted to Class IX. All dues cleared."
+    },
+    {
+      "id": "tc-2",
+      "admissionNo": "SCA-0918",
+      "tcNo": "TC/2024-25/118",
+      "studentName": "Shreya Singh",
+      "fatherName": "Mr. Arvind Kumar Singh",
+      "motherName": "Mrs. Rekha Singh",
+      "dob": "2009-03-22",
+      "classLeft": "Class X",
+      "issueDate": "2025-05-24",
+      "session": "2024-25",
+      "status": "Verified",
+      "remarks": "Completed CBSE Secondary Board Examination."
+    },
+    {
+      "id": "tc-3",
+      "admissionNo": "SCA-1105",
+      "tcNo": "TC/2025-26/089",
+      "studentName": "Anshuman Maurya",
+      "fatherName": "Mr. Dinesh Maurya",
+      "motherName": "Mrs. Kavita Maurya",
+      "dob": "2014-11-05",
+      "classLeft": "Class V",
+      "issueDate": "2026-04-15",
+      "session": "2025-26",
+      "status": "Verified",
+      "remarks": "Good conduct and regular attendance."
+    }
+  ],
+  "inquiries": [],
+  "googleAppsScriptUrl": "",
+  "erpConfig": {
+    "enabled": false,
+    "erpUrl": "",
+    "providerLabel": "SCA Jaunpur School ERP",
+    "notes": "Connect your school ERP URL here once student/staff ERP modules go live."
+  },
+  "updatedAt": "2026-12-25T09:55:25.420Z"
+}

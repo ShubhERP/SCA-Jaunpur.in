@@ -1,0 +1,380 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized school administrator allowed to manage CMS records, TCs, settings, and admission inquiries.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the administrator."
+        },
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 120,
+          "description": "Verified administrator email address."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "description": "Role label for access control."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin entry was created."
+        }
+      },
+      "required": ["uid", "email", "role", "createdAt"]
+    },
+    "SchoolSettings": {
+      "title": "SchoolSettings",
+      "description": "Public school website settings including upload file size limit (500 KB or 1 MB).",
+      "type": "object",
+      "properties": {
+        "maxUploadSizeKb": {
+          "type": "integer",
+          "enum": [500, 1024],
+          "description": "Maximum upload file size limit in KB (500 or 1024)."
+        },
+        "schoolName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Official school name."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of admin who last updated settings."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": ["maxUploadSizeKb", "schoolName", "updatedBy", "updatedAt"]
+    },
+    "GalleryItem": {
+      "title": "GalleryItem",
+      "description": "Campus gallery photo metadata (never stores raw base64 blobs).",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Campus", "Academics", "Labs", "Sports", "Events"]
+        },
+        "caption": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "image": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "photos": {
+          "type": "array",
+          "description": "Optional event album photos list (max 30)."
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["title", "category", "caption", "image", "createdBy", "createdAt", "updatedAt"]
+    },
+    "TransferCertificate": {
+      "title": "TransferCertificate",
+      "description": "School Transfer Certificate verification record (PII — restricted to admins for listing/writes).",
+      "type": "object",
+      "properties": {
+        "admissionNo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "tcNo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "fatherName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "motherName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "dob": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "classLeft": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "issueDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "session": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Verified", "Issued", "Cancelled"]
+        },
+        "remarks": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "scannedFileUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["admissionNo", "tcNo", "studentName", "status", "issueDate", "session", "updatedBy", "updatedAt"]
+    },
+    "AdmissionInquiry": {
+      "title": "AdmissionInquiry",
+      "description": "Admission callback request submitted by parents (strict PII — admin read/delete only).",
+      "type": "object",
+      "properties": {
+        "referenceId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 40
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "parentName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "applyingClass": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "parentMobile": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 15,
+          "pattern": "^[0-9]{10,15}$"
+        },
+        "villageTown": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "inquiryType": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["referenceId", "studentName", "applyingClass", "parentMobile", "createdAt"]
+    },
+    "TcLookup": {
+      "title": "TcLookup",
+      "description": "Exact-match public Transfer Certificate verification stub (get-only, no list, excludes DOB and parent names).",
+      "type": "object",
+      "properties": {
+        "admissionNo": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "tcNo": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "classLeft": { "type": "string", "maxLength": 60 },
+        "issueDate": { "type": "string", "maxLength": 20 },
+        "session": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["Verified", "Issued", "Cancelled"] },
+        "remarks": { "type": "string", "maxLength": 300 },
+        "scannedFileUrl": { "type": "string", "maxLength": 500 },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["admissionNo", "tcNo", "studentName", "status", "issueDate", "session", "updatedBy", "updatedAt"]
+    },
+    "SchoolBranding": {
+      "title": "SchoolBranding",
+      "description": "Public school logo, hero image, and leadership display metadata.",
+      "type": "object",
+      "properties": {
+        "logoUrl": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "heroCampusUrl": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "managerPhotoUrl": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "principalPhotoUrl": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "managerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "principalName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "admissionSession": { "type": "string", "maxLength": 30 },
+        "facebookUrl": { "type": "string", "maxLength": 500 },
+        "instagramUrl": { "type": "string", "maxLength": 500 },
+        "youtubeUrl": { "type": "string", "maxLength": 500 },
+        "xUrl": { "type": "string", "maxLength": 500 },
+        "whatsappChannelUrl": { "type": "string", "maxLength": 500 },
+        "contactPhone": { "type": "string", "maxLength": 30 },
+        "whatsappNumber": { "type": "string", "maxLength": 20 },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["logoUrl", "heroCampusUrl", "managerPhotoUrl", "principalPhotoUrl", "managerName", "principalName", "updatedBy", "updatedAt"]
+    },
+    "ErpConfig": {
+      "title": "ErpConfig",
+      "description": "Public ERP portal redirect link configuration.",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "erpUrl": { "type": "string", "maxLength": 500 },
+        "providerLabel": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["enabled", "erpUrl", "providerLabel", "notes", "updatedBy", "updatedAt"]
+    },
+    "MandatoryDisclosure": {
+      "title": "MandatoryDisclosure",
+      "description": "CBSE Mandatory Public Disclosure metadata (Class X & XII board results, fees, academic calendar, SMC/PTA, staff, infrastructure, and Google Drive PDF links).",
+      "type": "object",
+      "properties": {
+        "general": { "type": "array", "description": "General info rows (max 25)." },
+        "documents": { "type": "array", "description": "Disclosure document metadata with Google Drive links (max 25)." },
+        "feeStructure": { "type": "array", "description": "Fee structure rows (max 20)." },
+        "boardResults": { "type": "array", "description": "Class X & XII board results (max 30)." },
+        "academicCalendar": { "type": "array", "description": "Academic calendar milestones (max 30)." },
+        "smcMembers": { "type": "array", "description": "SMC members list (max 30)." },
+        "ptaMembers": { "type": "array", "description": "PTA members list (max 30)." },
+        "staff": { "type": "array", "description": "Teaching staff rows (max 40)." },
+        "infrastructure": { "type": "array", "description": "School infrastructure rows (max 30)." },
+        "inspectionVideoUrl": { "type": "string", "maxLength": 500 },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "general",
+        "documents",
+        "feeStructure",
+        "boardResults",
+        "academicCalendar",
+        "smcMembers",
+        "ptaMembers",
+        "staff",
+        "infrastructure",
+        "inspectionVideoUrl",
+        "updatedBy",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "AdminUser" },
+      "description": "Admin role documents checked by Firestore security rules."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "SchoolSettings" },
+      "description": "Public school configuration (e.g., maxUploadSizeKb: 500 or 1024)."
+    },
+    "/branding/{docId}": {
+      "schema": { "$ref": "SchoolBranding" },
+      "description": "Public school branding photos and leadership names (get-only, admin write)."
+    },
+    "/erpConfig/{docId}": {
+      "schema": { "$ref": "ErpConfig" },
+      "description": "Public ERP portal redirect configuration (get-only, admin write)."
+    },
+    "/galleryItems/{itemId}": {
+      "schema": { "$ref": "GalleryItem" },
+      "description": "Public campus gallery photo metadata."
+    },
+    "/transferCertificates/{tcId}": {
+      "schema": { "$ref": "TransferCertificate" },
+      "description": "Transfer Certificate metadata records (admin-protected to prevent bulk PII scraping)."
+    },
+    "/tcLookup/{lookupId}": {
+      "schema": { "$ref": "TcLookup" },
+      "description": "Exact-match TC verification stub (public get only, list blocked)."
+    },
+    "/inquiries/{inquiryId}": {
+      "schema": { "$ref": "AdmissionInquiry" },
+      "description": "Parent admission inquiries (public create, admin-only read/delete)."
+    },
+    "/disclosure/{docId}": {
+      "schema": { "$ref": "MandatoryDisclosure" },
+      "description": "Public CBSE Mandatory Disclosure including Class X & XII results, fees, calendar, and Google Drive PDF links (get-only, verified admin write)."
+    }
+  }
+}

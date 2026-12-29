@@ -1,0 +1,400 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Hardened Primitives
+    // ---------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isEmailVerified() && request.auth.token.email == 'niceShubhamg@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() ||
+        (isEmailVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    // ---------------------------------------------------------
+    // Entity Validation Blueprints
+    // ---------------------------------------------------------
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'role', 'createdAt']) &&
+        isValidId(data.uid) &&
+        isValidString(data.email, 5, 120) &&
+        data.role == 'admin' &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSchoolSettings(data) {
+      return data.keys().hasAll(['maxUploadSizeKb', 'schoolName', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['maxUploadSizeKb', 'schoolName', 'updatedBy', 'updatedAt']) &&
+        data.maxUploadSizeKb is int &&
+        (data.maxUploadSizeKb == 500 || data.maxUploadSizeKb == 1024) &&
+        isValidString(data.schoolName, 2, 120) &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidGalleryItem(data) {
+      return data.keys().hasAll(['title', 'category', 'caption', 'image', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['title', 'category', 'caption', 'image', 'date', 'photos', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidString(data.title, 1, 120) &&
+        data.category in ['Campus', 'Academics', 'Labs', 'Sports', 'Events'] &&
+        isValidString(data.caption, 0, 300) &&
+        isValidString(data.image, 1, 500) &&
+        isOptionalString(data, 'date', 40) &&
+        (!('photos' in data) || isBoundedMapList(data.photos, 30)) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidTransferCertificate(data) {
+      return data.keys().hasAll(['admissionNo', 'tcNo', 'studentName', 'status', 'issueDate', 'session', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'admissionNo', 'tcNo', 'studentName', 'fatherName', 'motherName',
+          'dob', 'classLeft', 'issueDate', 'session', 'status', 'remarks',
+          'scannedFileUrl', 'updatedBy', 'updatedAt'
+        ]) &&
+        isValidString(data.admissionNo, 1, 60) &&
+        isValidString(data.tcNo, 1, 60) &&
+        isValidString(data.studentName, 1, 120) &&
+        isOptionalString(data, 'fatherName', 120) &&
+        isOptionalString(data, 'motherName', 120) &&
+        isOptionalString(data, 'dob', 30) &&
+        isOptionalString(data, 'classLeft', 60) &&
+        isValidString(data.issueDate, 1, 20) &&
+        isValidString(data.session, 1, 20) &&
+        data.status in ['Verified', 'Issued', 'Cancelled'] &&
+        isOptionalString(data, 'remarks', 300) &&
+        isOptionalString(data, 'scannedFileUrl', 500) &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidInquiry(data) {
+      return data.keys().hasAll(['referenceId', 'studentName', 'applyingClass', 'parentMobile', 'createdAt']) &&
+        data.keys().hasOnly([
+          'referenceId', 'studentName', 'parentName', 'applyingClass',
+          'parentMobile', 'villageTown', 'inquiryType', 'source', 'createdAt'
+        ]) &&
+        isValidString(data.referenceId, 3, 40) &&
+        isValidString(data.studentName, 1, 120) &&
+        isOptionalString(data, 'parentName', 120) &&
+        isValidString(data.applyingClass, 1, 60) &&
+        isValidString(data.parentMobile, 10, 15) &&
+        data.parentMobile.matches('^[0-9]{10,15}$') &&
+        isOptionalString(data, 'villageTown', 120) &&
+        isOptionalString(data, 'inquiryType', 80) &&
+        isOptionalString(data, 'source', 40) &&
+        data.createdAt is timestamp &&
+        data.createdAt == request.time;
+    }
+
+    function isValidTcLookup(data) {
+      return data.keys().hasAll(['admissionNo', 'tcNo', 'studentName', 'status', 'issueDate', 'session', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'admissionNo', 'tcNo', 'studentName', 'classLeft', 'issueDate',
+          'session', 'status', 'remarks', 'scannedFileUrl', 'updatedBy', 'updatedAt'
+        ]) &&
+        isValidString(data.admissionNo, 1, 60) &&
+        isValidString(data.tcNo, 1, 60) &&
+        isValidString(data.studentName, 1, 120) &&
+        isOptionalString(data, 'classLeft', 60) &&
+        isValidString(data.issueDate, 1, 20) &&
+        isValidString(data.session, 1, 20) &&
+        data.status in ['Verified', 'Issued', 'Cancelled'] &&
+        isOptionalString(data, 'remarks', 300) &&
+        isOptionalString(data, 'scannedFileUrl', 500) &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidBranding(data) {
+      return data.keys().hasAll([
+          'logoUrl', 'heroCampusUrl', 'managerPhotoUrl', 'principalPhotoUrl',
+          'managerName', 'principalName', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'logoUrl', 'heroCampusUrl', 'managerPhotoUrl', 'principalPhotoUrl',
+          'managerName', 'principalName', 'admissionSession',
+          'facebookUrl', 'instagramUrl', 'youtubeUrl', 'xUrl', 'whatsappChannelUrl',
+          'contactPhone', 'whatsappNumber',
+          'updatedBy', 'updatedAt'
+        ]) &&
+        isValidString(data.logoUrl, 1, 500) &&
+        isValidString(data.heroCampusUrl, 1, 500) &&
+        isValidString(data.managerPhotoUrl, 1, 500) &&
+        isValidString(data.principalPhotoUrl, 1, 500) &&
+        isValidString(data.managerName, 1, 120) &&
+        isValidString(data.principalName, 1, 120) &&
+        isOptionalString(data, 'admissionSession', 30) &&
+        isOptionalString(data, 'facebookUrl', 500) &&
+        isOptionalString(data, 'instagramUrl', 500) &&
+        isOptionalString(data, 'youtubeUrl', 500) &&
+        isOptionalString(data, 'xUrl', 500) &&
+        isOptionalString(data, 'whatsappChannelUrl', 500) &&
+        isOptionalString(data, 'contactPhone', 30) &&
+        isOptionalString(data, 'whatsappNumber', 20) &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidErpConfig(data) {
+      return data.keys().hasAll(['enabled', 'erpUrl', 'providerLabel', 'notes', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['enabled', 'erpUrl', 'providerLabel', 'notes', 'updatedBy', 'updatedAt']) &&
+        data.enabled is bool &&
+        isValidString(data.erpUrl, 0, 500) &&
+        isValidString(data.providerLabel, 0, 120) &&
+        isValidString(data.notes, 0, 300) &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isBoundedMapList(val, maxLen) {
+      return val is list &&
+        val.size() <= maxLen &&
+        (val.size() == 0 || val[0] is map);
+    }
+
+    function isValidDisclosureData(data) {
+      return data.keys().hasAll([
+          'general', 'documents', 'feeStructure', 'boardResults',
+          'academicCalendar', 'smcMembers', 'ptaMembers', 'staff',
+          'infrastructure', 'inspectionVideoUrl', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'general', 'documents', 'feeStructure', 'boardResults',
+          'academicCalendar', 'smcMembers', 'ptaMembers', 'staff',
+          'infrastructure', 'inspectionVideoUrl', 'updatedBy', 'updatedAt'
+        ]) &&
+        isBoundedMapList(data.general, 25) &&
+        isBoundedMapList(data.documents, 25) &&
+        isBoundedMapList(data.feeStructure, 20) &&
+        isBoundedMapList(data.boardResults, 30) &&
+        isBoundedMapList(data.academicCalendar, 30) &&
+        isBoundedMapList(data.smcMembers, 30) &&
+        isBoundedMapList(data.ptaMembers, 30) &&
+        isBoundedMapList(data.staff, 40) &&
+        isBoundedMapList(data.infrastructure, 30) &&
+        isValidString(data.inspectionVideoUrl, 0, 500) &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    // ---------------------------------------------------------
+    // Collection Rules
+    // ---------------------------------------------------------
+
+    // Admin Role Registry (PII & RBAC — owner or verified admin read; admin write only)
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (
+        (isEmailVerified() && request.auth.uid == adminUid) || isAdmin()
+      );
+      allow list: if isAdmin();
+      allow create: if isValidId(adminUid) &&
+        isValidAdminUser(incoming()) &&
+        incoming().uid == adminUid &&
+        incoming().createdAt == request.time &&
+        isAdmin();
+      allow update: if isValidId(adminUid) &&
+        isValidAdminUser(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role']) &&
+        isAdmin();
+      allow delete: if isValidId(adminUid) && isAdmin();
+    }
+
+    // School Settings (500 KB / 1 MB upload size limit — public get, verified admin write)
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow list: if false;
+      allow create: if isValidId(settingId) &&
+        isEmailVerified() &&
+        isValidSchoolSettings(incoming()) &&
+        isAdmin();
+      allow update: if isValidId(settingId) &&
+        isEmailVerified() &&
+        isValidSchoolSettings(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['maxUploadSizeKb', 'schoolName', 'updatedBy', 'updatedAt']) &&
+        isAdmin();
+      allow delete: if isValidId(settingId) && isAdmin();
+    }
+
+    // Gallery Metadata (public showcase read, verified admin write)
+    match /galleryItems/{itemId} {
+      allow get: if isValidId(itemId);
+      allow list: if resource.data.category in ['Campus', 'Academics', 'Labs', 'Sports', 'Events'];
+      allow create: if isValidId(itemId) &&
+        isEmailVerified() &&
+        isValidGalleryItem(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        isAdmin();
+      allow update: if isValidId(itemId) &&
+        isEmailVerified() &&
+        isValidGalleryItem(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'caption', 'image', 'date', 'photos', 'updatedAt']) &&
+        isAdmin();
+      allow delete: if isValidId(itemId) && isAdmin();
+    }
+
+    // Transfer Certificates (student PII — strictly verified admin only to prevent bulk scraping)
+    match /transferCertificates/{tcId} {
+      allow get: if isValidId(tcId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(tcId) &&
+        isEmailVerified() &&
+        isValidTransferCertificate(incoming()) &&
+        isAdmin();
+      allow update: if isValidId(tcId) &&
+        isEmailVerified() &&
+        isValidTransferCertificate(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'admissionNo', 'tcNo', 'studentName', 'fatherName', 'motherName',
+          'dob', 'classLeft', 'issueDate', 'session', 'status', 'remarks',
+          'scannedFileUrl', 'updatedBy', 'updatedAt'
+        ]) &&
+        isAdmin();
+      allow delete: if isValidId(tcId) && isAdmin();
+    }
+
+    // Exact-Match Public TC Verification Stub (no list/scraping; excludes DOB & parent names)
+    match /tcLookup/{lookupId} {
+      allow get: if isValidId(lookupId);
+      allow list: if false;
+      allow create: if isValidId(lookupId) &&
+        isEmailVerified() &&
+        isValidTcLookup(incoming()) &&
+        isAdmin();
+      allow update: if isValidId(lookupId) &&
+        isEmailVerified() &&
+        isValidTcLookup(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'admissionNo', 'tcNo', 'studentName', 'classLeft', 'issueDate',
+          'session', 'status', 'remarks', 'scannedFileUrl', 'updatedBy', 'updatedAt'
+        ]) &&
+        isAdmin();
+      allow delete: if isValidId(lookupId) && isAdmin();
+    }
+
+    // Public School Branding (get-only, verified admin write)
+    match /branding/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if false;
+      allow create: if isValidId(docId) &&
+        isEmailVerified() &&
+        isValidBranding(incoming()) &&
+        isAdmin();
+      allow update: if isValidId(docId) &&
+        isEmailVerified() &&
+        isValidBranding(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'logoUrl', 'heroCampusUrl', 'managerPhotoUrl', 'principalPhotoUrl',
+          'managerName', 'principalName', 'admissionSession',
+          'facebookUrl', 'instagramUrl', 'youtubeUrl', 'xUrl', 'whatsappChannelUrl',
+          'contactPhone', 'whatsappNumber',
+          'updatedBy', 'updatedAt'
+        ]) &&
+        isAdmin();
+      allow delete: if isValidId(docId) && isAdmin();
+    }
+
+    // Public ERP Redirect Config (get-only, verified admin write)
+    match /erpConfig/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if false;
+      allow create: if isValidId(docId) &&
+        isEmailVerified() &&
+        isValidErpConfig(incoming()) &&
+        isAdmin();
+      allow update: if isValidId(docId) &&
+        isEmailVerified() &&
+        isValidErpConfig(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'enabled', 'erpUrl', 'providerLabel', 'notes', 'updatedBy', 'updatedAt'
+        ]) &&
+        isAdmin();
+      allow delete: if isValidId(docId) && isAdmin();
+    }
+
+    // Admission Inquiries (strict PII — public create only, verified admin read/delete)
+    match /inquiries/{inquiryId} {
+      allow get: if isValidId(inquiryId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(inquiryId) && isValidInquiry(incoming());
+      allow update: if false;
+      allow delete: if isValidId(inquiryId) && isAdmin();
+    }
+
+    // Public CBSE Mandatory Disclosure (Class X & XII results, fees, calendar & Drive links; get-only, verified admin write)
+    match /disclosure/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if false;
+      allow create: if isValidId(docId) &&
+        isEmailVerified() &&
+        isValidDisclosureData(incoming()) &&
+        isAdmin();
+      allow update: if isValidId(docId) &&
+        isEmailVerified() &&
+        isValidDisclosureData(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'general', 'documents', 'feeStructure', 'boardResults',
+          'academicCalendar', 'smcMembers', 'ptaMembers', 'staff',
+          'infrastructure', 'inspectionVideoUrl', 'updatedBy', 'updatedAt'
+        ]) &&
+        isAdmin();
+      allow delete: if isValidId(docId) && isAdmin();
+    }
+  }
+}
