@@ -1,3 +1,4 @@
+import { fetchApiJson, isStaticHostFallback } from '../lib/apiFallback';
 import { syncInquiryToFirestore } from '../lib/firebase';
 
 export interface InquiryPayload {
@@ -69,37 +70,29 @@ export async function submitAdmissionInquiry(
   payload: InquiryPayload
 ): Promise<{ ok: boolean; referenceId: string }> {
   try {
-    const response = await fetch('/api/inquiries', {
+    const result = await fetchApiJson<{ ok: boolean; referenceId: string }>('/api/inquiries', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
 
-    if (response.ok) {
-      const result = (await response.json()) as { ok: boolean; referenceId: string };
-      if (result.ok && result.referenceId) {
-        // Best-effort cloud backup to Firebase Firestore (never blocks parent confirmation)
-        void syncInquiryToFirestore({
-          referenceId: result.referenceId,
-          studentName: payload.studentName,
-          parentName: payload.parentName,
-          applyingClass: payload.applyingClass,
-          parentMobile: payload.parentMobile,
-          villageTown: payload.villageTown,
-          inquiryType: payload.inquiryType,
-          source: payload.source,
-        }).catch(() => {});
-      }
-      return result;
+    if (result.ok && result.referenceId) {
+      // Best-effort cloud backup to Firebase Firestore (never blocks parent confirmation)
+      void syncInquiryToFirestore({
+        referenceId: result.referenceId,
+        studentName: payload.studentName,
+        parentName: payload.parentName,
+        applyingClass: payload.applyingClass,
+        parentMobile: payload.parentMobile,
+        villageTown: payload.villageTown,
+        inquiryType: payload.inquiryType,
+        source: payload.source,
+      }).catch(() => {});
     }
-
-    if (response.status !== 404 && response.status !== 405) {
-      const err = await response.json().catch(() => ({}));
-      throw new Error(err.error || 'Unable to submit inquiry.');
-    }
+    return result;
   } catch (err) {
-    // Only swallow network/404 fallbacks; rethrow explicit validation errors
-    if (err instanceof Error && !err.message.includes('Failed to fetch')) {
+    // Only swallow network/static-host fallbacks; rethrow explicit validation errors
+    if (!isStaticHostFallback(err)) {
       throw err;
     }
   }

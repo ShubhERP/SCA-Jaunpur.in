@@ -7,6 +7,7 @@ import {
   preparePdfForUpload,
   type MaxUploadSizeKb,
 } from '../lib/fileUpload';
+import { fetchApiJson, isStaticHostFallback } from '../lib/apiFallback';
 import { auth, syncDisclosureToFirestore } from '../lib/firebase';
 import {
   getSavedDriveBridgeConfig,
@@ -52,7 +53,11 @@ export function DisclosureEditor({
       let warning: string | undefined;
 
       try {
-        const res = await fetch('/api/admin/upload-pdf', {
+        const data = await fetchApiJson<{
+          url: string;
+          storage?: string;
+          warning?: string;
+        }>('/api/admin/upload-pdf', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -64,17 +69,11 @@ export function DisclosureEditor({
             category: 'disclosure_pdf',
           }),
         });
-        if (res.status === 404 || res.status === 405) {
-          throw new Error('STATIC_HOSTING');
-        }
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'PDF upload failed.');
         uploadedUrl = data.url;
         storage = data.storage === 'google_drive' ? 'google_drive' : 'local';
         warning = data.warning;
       } catch (serverErr) {
-        const msg = serverErr instanceof Error ? serverErr.message : '';
-        if (msg === 'STATIC_HOSTING' || msg.includes('Failed to fetch')) {
+        if (isStaticHostFallback(serverErr)) {
           const saved = getSavedDriveBridgeConfig();
           const hookUrl = (googleAppsScriptUrl || saved.googleAppsScriptUrl || '').trim();
           const folderUrl = (driveArchiveFolderUrl || saved.driveArchiveFolderUrl || '').trim();
@@ -126,26 +125,23 @@ export function DisclosureEditor({
 
       // 1. Save to Node.js backend if running on a Node.js server
       try {
-        const res = await fetch('/api/admin/disclosure', {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${authToken}`,
-          },
-          body: JSON.stringify(form),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.disclosure) {
-            savedDisclosure = data.disclosure;
+        const data = await fetchApiJson<{ disclosure?: MandatoryDisclosureData }>(
+          '/api/admin/disclosure',
+          {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${authToken}`,
+            },
+            body: JSON.stringify(form),
           }
-          savedToServer = true;
-        } else if (res.status !== 404 && res.status !== 405) {
-          const errData = await res.json().catch(() => ({}));
-          throw new Error(errData.error || 'Failed to save disclosure.');
+        );
+        if (data.disclosure) {
+          savedDisclosure = data.disclosure;
         }
+        savedToServer = true;
       } catch (err) {
-        if (err instanceof Error && !err.message.includes('Failed to fetch')) {
+        if (!isStaticHostFallback(err)) {
           throw err;
         }
       }
@@ -158,7 +154,7 @@ export function DisclosureEditor({
 
       if (!savedToServer && !savedToCloud) {
         throw new Error(
-          'Sign in with Google Admin in the Sync & Settings tab to save directly to Firebase.'
+          'Sign in with Google Admin to save Mandatory Disclosure directly to Firebase.'
         );
       }
 
@@ -168,7 +164,7 @@ export function DisclosureEditor({
         savedToCloud && savedToServer
           ? 'Saved live on website and synced to Firebase Firestore!'
           : savedToCloud
-          ? 'Saved live to Firebase Firestore for scajaunpur.in!'
+          ? 'Saved live to Firebase Firestore!'
           : 'Mandatory Public Disclosure updated live on website! (Sign in to Google Admin in Sync tab to mirror to Firebase.)'
       );
     } catch (err) {

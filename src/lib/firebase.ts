@@ -8,6 +8,7 @@ import {
 } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocFromServer,
@@ -17,6 +18,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   where,
   type DocumentData,
@@ -113,6 +115,19 @@ export async function signInFirebaseAdmin(): Promise<User> {
 
 export async function signOutFirebaseAdmin(): Promise<void> {
   await signOut(auth);
+}
+
+export async function verifyFirebaseAdminUser(user: User | null): Promise<boolean> {
+  if (!user || !user.emailVerified) return false;
+  if (user.email?.toLowerCase() === GOOGLE_ADMIN_EMAIL.toLowerCase()) {
+    return true;
+  }
+  try {
+    const snap = await getDoc(doc(db, 'admins', user.uid));
+    return snap.exists();
+  } catch {
+    return false;
+  }
 }
 
 export async function fetchSchoolSettingsFromFirestore(): Promise<{
@@ -746,4 +761,199 @@ export async function getFirestoreSummaryCounts(): Promise<{
   }
 
   return { maxUploadSizeKb, galleryCount, tcCount, inquiryCount };
+}
+
+export async function saveSingleGalleryItemToFirestore(item: {
+  id: string;
+  title: string;
+  category: 'Campus' | 'Academics' | 'Labs' | 'Sports' | 'Events';
+  caption: string;
+  image: string;
+  date?: string;
+  photos?: Array<{ url: string; caption?: string }>;
+}): Promise<void> {
+  await syncGalleryItemsToFirestore([item]);
+}
+
+export async function deleteGalleryItemFromFirestore(id: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Sign in with Google Admin first.');
+  const safeId = id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  if (!safeId) return;
+  const path = `galleryItems/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'galleryItems', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteTransferCertificateFromFirestore(
+  id: string,
+  admissionNo?: string,
+  tcNo?: string
+): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Sign in with Google Admin first.');
+  const safeId = id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  if (!safeId) return;
+  const path = `transferCertificates/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'transferCertificates', safeId));
+    const admKey = admissionNo ? normalizeTcLookupKey('adm', admissionNo) : null;
+    const tcKey = tcNo ? normalizeTcLookupKey('tc', tcNo) : null;
+    if (admKey) {
+      await deleteDoc(doc(db, 'tcLookup', admKey)).catch(() => {});
+    }
+    if (tcKey) {
+      await deleteDoc(doc(db, 'tcLookup', tcKey)).catch(() => {});
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteInquiryFromFirestore(id: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Sign in with Google Admin first.');
+  const safeId = id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  if (!safeId) return;
+  const path = `inquiries/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'inquiries', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function fetchAdminCmsFromFirestore(): Promise<{
+  publicData: Awaited<ReturnType<typeof fetchPublicSiteDataFromFirestore>>;
+  hasCloudGallery: boolean;
+  maxUploadSizeKb: MaxUploadSizeKb;
+  transferCertificates: Array<{
+    id: string;
+    admissionNo: string;
+    tcNo: string;
+    studentName: string;
+    fatherName: string;
+    motherName: string;
+    dob: string;
+    classLeft: string;
+    issueDate: string;
+    session: string;
+    status: 'Verified' | 'Issued' | 'Cancelled';
+    remarks?: string;
+    scannedFileUrl?: string;
+  }>;
+  inquiries: Array<{
+    id: string;
+    referenceId: string;
+    studentName: string;
+    parentName?: string;
+    applyingClass: string;
+    parentMobile: string;
+    villageTown?: string;
+    inquiryType?: string;
+    submittedAt: string;
+  }>;
+}> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Sign in with Google Admin first.');
+
+  const [publicData, settingsData] = await Promise.all([
+    fetchPublicSiteDataFromFirestore(),
+    fetchSchoolSettingsFromFirestore(),
+  ]);
+
+  let transferCertificates: Array<{
+    id: string;
+    admissionNo: string;
+    tcNo: string;
+    studentName: string;
+    fatherName: string;
+    motherName: string;
+    dob: string;
+    classLeft: string;
+    issueDate: string;
+    session: string;
+    status: 'Verified' | 'Issued' | 'Cancelled';
+    remarks?: string;
+    scannedFileUrl?: string;
+  }> = [];
+
+  try {
+    const tcSnap = await getDocs(query(collection(db, 'transferCertificates'), limit(100)));
+    transferCertificates = tcSnap.docs.map((d) => {
+      const data = d.data() as DocumentData;
+      return {
+        id: d.id,
+        admissionNo: String(data.admissionNo || ''),
+        tcNo: String(data.tcNo || ''),
+        studentName: String(data.studentName || ''),
+        fatherName: String(data.fatherName || ''),
+        motherName: String(data.motherName || ''),
+        dob: String(data.dob || ''),
+        classLeft: String(data.classLeft || ''),
+        issueDate: String(data.issueDate || ''),
+        session: String(data.session || ''),
+        status:
+          data.status === 'Cancelled' || data.status === 'Issued'
+            ? data.status
+            : ('Verified' as const),
+        remarks: data.remarks ? String(data.remarks) : undefined,
+        scannedFileUrl: data.scannedFileUrl ? String(data.scannedFileUrl) : undefined,
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'transferCertificates');
+  }
+
+  let inquiries: Array<{
+    id: string;
+    referenceId: string;
+    studentName: string;
+    parentName?: string;
+    applyingClass: string;
+    parentMobile: string;
+    villageTown?: string;
+    inquiryType?: string;
+    submittedAt: string;
+  }> = [];
+
+  try {
+    const inqSnap = await getDocs(query(collection(db, 'inquiries'), limit(100)));
+    inquiries = inqSnap.docs
+      .map((d) => {
+        const data = d.data() as DocumentData;
+        const ts = data.createdAt;
+        const submittedAt =
+          ts instanceof Timestamp
+            ? ts.toDate().toISOString()
+            : typeof ts?.toDate === 'function'
+            ? ts.toDate().toISOString()
+            : new Date().toISOString();
+        return {
+          id: d.id,
+          referenceId: String(data.referenceId || d.id),
+          studentName: String(data.studentName || ''),
+          parentName: data.parentName ? String(data.parentName) : undefined,
+          applyingClass: String(data.applyingClass || ''),
+          parentMobile: String(data.parentMobile || ''),
+          villageTown: data.villageTown ? String(data.villageTown) : undefined,
+          inquiryType: data.inquiryType ? String(data.inquiryType) : undefined,
+          submittedAt,
+        };
+      })
+      .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'inquiries');
+  }
+
+  return {
+    publicData,
+    hasCloudGallery: Array.isArray(publicData.gallery) && publicData.gallery.length > 0,
+    maxUploadSizeKb: settingsData?.maxUploadSizeKb ?? DEFAULT_MAX_UPLOAD_SIZE_KB,
+    transferCertificates,
+    inquiries,
+  };
 }

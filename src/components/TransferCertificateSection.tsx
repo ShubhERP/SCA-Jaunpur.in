@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { CheckCircle2, ExternalLink, FileCheck2, FileText, Printer, Search, ShieldAlert, X } from 'lucide-react';
 import { isSafeAssetUrl, SCHOOL_INFO, type TransferCertificate } from '../data/schoolData';
+import { isStaticHostResponse } from '../lib/apiFallback';
 import { lookupTcFromFirestore } from '../lib/firebase';
 
 const SAMPLE_TC_PROFORMA = [
@@ -43,7 +44,7 @@ export function TransferCertificateSection({
       if (dateFilter) params.set('issueDate', dateFilter);
 
       const res = await fetch(`/api/tc/search?${params.toString()}`).catch(() => null);
-      if (res && res.ok) {
+      if (res && res.ok && !isStaticHostResponse(res)) {
         const data = await res.json();
         setResults(Array.isArray(data.records) ? data.records : []);
         setHasSearched(true);

@@ -26,6 +26,9 @@ import {
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   CLASS_OPTIONS,
+  DEFAULT_BRANDING,
+  DEFAULT_DISCLOSURE_DATA,
+  GALLERY_ITEMS,
   SCHOOL_INFO,
   isSafeAssetUrl,
   type BrandingData,
@@ -35,6 +38,11 @@ import {
   type MandatoryDisclosureData,
   type TransferCertificate,
 } from '../data/schoolData';
+import {
+  ApiHttpError,
+  fetchApiJson,
+  isStaticHostFallback,
+} from '../lib/apiFallback';
 import {
   DEFAULT_MAX_UPLOAD_SIZE_KB,
   formatFileSize,
@@ -50,7 +58,12 @@ import {
   FIREBASE_PROJECT_ID,
   GOOGLE_ADMIN_EMAIL,
   auth,
+  deleteGalleryItemFromFirestore,
+  deleteInquiryFromFirestore,
+  deleteTransferCertificateFromFirestore,
+  fetchAdminCmsFromFirestore,
   getFirestoreSummaryCounts,
+  saveSingleGalleryItemToFirestore,
   saveUploadLimitToFirestore,
   signInFirebaseAdmin,
   signOutFirebaseAdmin,
@@ -59,6 +72,7 @@ import {
   syncErpConfigToFirestore,
   syncGalleryItemsToFirestore,
   syncTransferCertificatesToFirestore,
+  verifyFirebaseAdminUser,
 } from '../lib/firebase';
 import {
   getSavedDriveBridgeConfig,
@@ -330,6 +344,8 @@ export function PortalWorkspace({
   const [adminTab, setAdminTab] = useState<AdminWorkspaceTab>(initialAdminTab);
 
   // Auth status & login form
+  const [isStaticHost, setIsStaticHost] = useState(false);
+  const [hasCloudGallery, setHasCloudGallery] = useState(true);
   const [requiresFirstRunSetup, setRequiresFirstRunSetup] = useState(false);
   const [hasEnvPasscode, setHasEnvPasscode] = useState(false);
   const [hasRecoveryCode, setHasRecoveryCode] = useState(false);
@@ -462,11 +478,19 @@ export function PortalWorkspace({
 
     async function checkStatus() {
       try {
-        const res = await fetch('/api/auth/status', {
-          headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
+        const data = await fetchApiJson<{
+          requiresFirstRunSetup?: boolean;
+          hasConfiguredEnvPasscode?: boolean;
+          hasRecoveryCode?: boolean;
+          authenticated?: boolean;
+        }>('/api/auth/status', {
+          headers:
+            authToken && authToken !== 'firebase-admin'
+              ? { Authorization: `Bearer ${authToken}` }
+              : {},
         });
-        const data = await res.json();
         if (!cancelled) {
+          setIsStaticHost(false);
           setRequiresFirstRunSetup(Boolean(data.requiresFirstRunSetup));
           setHasEnvPasscode(Boolean(data.hasConfiguredEnvPasscode));
           setHasRecoveryCode(Boolean(data.hasRecoveryCode));
@@ -475,8 +499,13 @@ export function PortalWorkspace({
             onAuthChange(null);
           }
         }
-      } catch {
-        if (!cancelled) setAuthStatusLoaded(true);
+      } catch (err) {
+        if (!cancelled) {
+          if (isStaticHostFallback(err)) {
+            setIsStaticHost(true);
+          }
+          setAuthStatusLoaded(true);
+        }
       }
     }
 
@@ -487,20 +516,31 @@ export function PortalWorkspace({
   }, [open, authToken, onAuthChange]);
 
   useEffect(() => {
+    if (!open || !isStaticHost || authToken || !firebaseAuthReady || !firebaseUser) return;
+    let cancelled = false;
+    verifyFirebaseAdminUser(firebaseUser).then((ok) => {
+      if (!cancelled && ok) {
+        onAuthChange('firebase-admin');
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, isStaticHost, authToken, firebaseAuthReady, firebaseUser, onAuthChange]);
+
+  useEffect(() => {
     if (!open || !authToken) return;
     let cancelled = false;
 
     async function loadAdminCms() {
       setCmsLoading(true);
       try {
-        const res = await fetch('/api/admin/cms', {
+        if (authToken === 'firebase-admin' || isStaticHost) {
+          throw new Error('STATIC_HOSTING');
+        }
+        const data = await fetchApiJson<CmsAdminState>('/api/admin/cms', {
           headers: { Authorization: `Bearer ${authToken}` },
         });
-        if (res.status === 401) {
-          onAuthChange(null);
-          return;
-        }
-        const data = (await res.json()) as CmsAdminState;
         if (!cancelled) {
           setCms(data);
           setBrandingForm(data.branding);
@@ -510,11 +550,71 @@ export function PortalWorkspace({
           saveDriveBridgeConfig({
             googleAppsScriptUrl: data.googleAppsScriptUrl || '',
             driveArchiveFolderUrl: data.driveArchiveFolderUrl || '',
+            notificationEmail: data.notificationEmail || SCHOOL_INFO.email,
           });
           setMaxUploadSizeKb(normalizeUploadSizeKb(data.maxUploadSizeKb));
           setErpForm(data.erpConfig);
         }
-      } catch {
+      } catch (err) {
+        if (err instanceof ApiHttpError && err.status === 401) {
+          onAuthChange(null);
+          return;
+        }
+        if (isStaticHostFallback(err)) {
+          try {
+            const cloudCms = await fetchAdminCmsFromFirestore();
+            const savedDrive = getSavedDriveBridgeConfig();
+            const mergedBranding: BrandingData = {
+              ...DEFAULT_BRANDING,
+              ...(cloudCms.publicData.branding || {}),
+            };
+            const mergedGallery: GalleryItem[] =
+              cloudCms.publicData.gallery && cloudCms.publicData.gallery.length > 0
+                ? cloudCms.publicData.gallery
+                : GALLERY_ITEMS;
+            const mergedDisclosure: MandatoryDisclosureData =
+              cloudCms.publicData.disclosure || DEFAULT_DISCLOSURE_DATA;
+            const mergedErp: ErpConfig = cloudCms.publicData.erpConfig || {
+              enabled: false,
+              erpUrl: '',
+              providerLabel: 'SCA Jaunpur School ERP',
+              notes: '',
+            };
+            const assembled: CmsAdminState = {
+              branding: mergedBranding,
+              gallery: mergedGallery,
+              transferCertificates: cloudCms.transferCertificates,
+              disclosure: mergedDisclosure,
+              inquiries: cloudCms.inquiries,
+              googleAppsScriptUrl: savedDrive.googleAppsScriptUrl,
+              notificationEmail: savedDrive.notificationEmail || SCHOOL_INFO.email,
+              driveArchiveFolderUrl: savedDrive.driveArchiveFolderUrl,
+              maxUploadSizeKb: cloudCms.maxUploadSizeKb,
+              erpConfig: mergedErp,
+            };
+            if (!cancelled) {
+              setHasCloudGallery(cloudCms.hasCloudGallery);
+              setCms(assembled);
+              setBrandingForm(assembled.branding);
+              setAppsScriptUrl(assembled.googleAppsScriptUrl);
+              setNotificationEmail(assembled.notificationEmail);
+              setDriveArchiveFolderUrl(assembled.driveArchiveFolderUrl);
+              setMaxUploadSizeKb(cloudCms.maxUploadSizeKb);
+              setErpForm(assembled.erpConfig);
+            }
+            return;
+          } catch (cloudErr) {
+            if (!cancelled) {
+              onNotify(
+                cloudErr instanceof Error
+                  ? cloudErr.message
+                  : 'Failed to load Firebase Admin data.',
+                'error'
+              );
+            }
+            return;
+          }
+        }
         if (!cancelled) onNotify('Failed to load Admin CMS data.', 'error');
       } finally {
         if (!cancelled) setCmsLoading(false);
@@ -525,9 +625,37 @@ export function PortalWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [open, authToken, onAuthChange, onNotify]);
+  }, [open, authToken, isStaticHost, onAuthChange, onNotify]);
 
   if (!open) return null;
+
+  async function handleStaticGoogleLogin() {
+    setAuthError(null);
+    setAuthBusy(true);
+    try {
+      const user = await signInFirebaseAdmin();
+      const isAuthorized = await verifyFirebaseAdminUser(user);
+      if (!isAuthorized) {
+        await signOutFirebaseAdmin().catch(() => {});
+        throw new Error(
+          `Access denied for ${user.email || 'this Google account'}. Please sign in with ${GOOGLE_ADMIN_EMAIL}.`
+        );
+      }
+      onAuthChange('firebase-admin');
+      onNotify(`Signed in as ${user.email || 'Google Admin'}.`);
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : 'Google Admin sign-in failed.';
+      if (rawMsg.includes('auth/unauthorized-domain')) {
+        setAuthError(
+          `This domain (${window.location.hostname}) is not yet added in Firebase Console -> Authentication -> Settings -> Authorized domains.`
+        );
+      } else {
+        setAuthError(rawMsg);
+      }
+    } finally {
+      setAuthBusy(false);
+    }
+  }
 
   async function handleAuthSubmit(e: FormEvent) {
     e.preventDefault();
@@ -550,22 +678,23 @@ export function PortalWorkspace({
     setAuthBusy(true);
     try {
       const endpoint = requiresFirstRunSetup ? '/api/auth/claim' : '/api/auth/login';
-      const res = await fetch(endpoint, {
+      const data = await fetchApiJson<{ token: string }>(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password: passwordInput }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Authentication failed.');
-      }
       onAuthChange(data.token);
       setRequiresFirstRunSetup(false);
       setPasswordInput('');
       setConfirmPasswordInput('');
       onNotify('Signed in to Suprabhat Admin Portal.');
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Sign-in failed.');
+      if (isStaticHostFallback(err)) {
+        setIsStaticHost(true);
+        setAuthError('Static hosting detected. Please sign in using your Google Admin account below.');
+      } else {
+        setAuthError(err instanceof Error ? err.message : 'Sign-in failed.');
+      }
     } finally {
       setAuthBusy(false);
     }
@@ -670,25 +799,35 @@ export function PortalWorkspace({
     if (!authToken) return;
     setUploadLimitSaving(true);
     try {
-      const res = await fetch('/api/admin/settings', {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({ maxUploadSizeKb: nextLimit }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not update upload limit.');
-      setMaxUploadSizeKb(nextLimit);
-      setCms((prev) => (prev ? { ...prev, maxUploadSizeKb: nextLimit } : prev));
-      if (firebaseUser) {
+      let savedViaApi = false;
+      if (authToken !== 'firebase-admin' && !isStaticHost) {
+        try {
+          await fetchApiJson('/api/admin/settings', {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${authToken}`,
+            },
+            body: JSON.stringify({ maxUploadSizeKb: nextLimit }),
+          });
+          savedViaApi = true;
+        } catch (err) {
+          if (!isStaticHostFallback(err)) throw err;
+        }
+      }
+
+      if (!savedViaApi) {
+        await saveUploadLimitToFirestore(nextLimit);
+      } else if (firebaseUser) {
         try {
           await saveUploadLimitToFirestore(nextLimit);
         } catch {
           // Non-fatal if user signed in with a non-admin Google account
         }
       }
+
+      setMaxUploadSizeKb(nextLimit);
+      setCms((prev) => (prev ? { ...prev, maxUploadSizeKb: nextLimit } : prev));
       onNotify(
         `Upload limit updated to ${formatUploadLimitLabel(nextLimit)}. Large photos auto-compress to fit.`
       );
@@ -729,6 +868,7 @@ export function PortalWorkspace({
       }
       const galCount = await syncGalleryItemsToFirestore(cms.gallery);
       const tcCount = await syncTransferCertificatesToFirestore(cms.transferCertificates);
+      setHasCloudGallery(true);
       const counts = await getFirestoreSummaryCounts();
       setFirebaseStats({
         galleryCount: counts.galleryCount,
@@ -759,7 +899,14 @@ export function PortalWorkspace({
       : formatFileSize(prepared.sizeBytes);
 
     try {
-      const res = await fetch('/api/admin/upload', {
+      if (authToken === 'firebase-admin' || isStaticHost) {
+        throw new Error('STATIC_HOSTING');
+      }
+      const data = await fetchApiJson<{
+        url: string;
+        storage?: string;
+        warning?: string;
+      }>('/api/admin/upload', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -767,20 +914,14 @@ export function PortalWorkspace({
         },
         body: JSON.stringify({ dataUrl: prepared.dataUrl, prefix, category: prefix }),
       });
-      if (res.status === 404 || res.status === 405) {
-        throw new Error('STATIC_HOSTING');
-      }
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Upload failed.');
       return {
-        url: data.url as string,
+        url: data.url,
         info,
         storage: data.storage === 'google_drive' ? 'google_drive' : 'local',
         warning: data.warning,
       };
     } catch (serverErr) {
-      const msg = serverErr instanceof Error ? serverErr.message : '';
-      if (msg === 'STATIC_HOSTING' || msg.includes('Failed to fetch')) {
+      if (isStaticHostFallback(serverErr)) {
         const saved = getSavedDriveBridgeConfig();
         const driveRes = await uploadFileViaAppsScriptBrowser({
           appsScriptUrl: (appsScriptUrl || saved.googleAppsScriptUrl || '').trim(),
@@ -839,7 +980,7 @@ export function PortalWorkspace({
   async function handlePublishGallery(e: FormEvent) {
     e.preventDefault();
     if (!authToken) return;
-    const cover = galImage.trim() || galPhotos[0]?.url || '';
+    const cover = normalizeDriveImageUrl(galImage.trim()) || galPhotos[0]?.url || '';
     if (!galTitle.trim() || !cover) {
       onNotify('Please upload/select at least one photo and enter an event title.', 'error');
       return;
@@ -850,24 +991,51 @@ export function PortalWorkspace({
         : [{ url: cover, caption: galCaption.trim() || undefined }];
     setGalUploading(true);
     try {
-      const res = await fetch('/api/admin/gallery', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({
-          title: galTitle,
+      let updatedGallery: GalleryItem[] | null = null;
+      if (authToken !== 'firebase-admin' && !isStaticHost) {
+        try {
+          const data = await fetchApiJson<{ gallery: GalleryItem[] }>('/api/admin/gallery', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${authToken}`,
+            },
+            body: JSON.stringify({
+              title: galTitle,
+              category: galCategory,
+              date: galDate,
+              caption: galCaption,
+              image: cover,
+              photos: albumPhotos,
+            }),
+          });
+          updatedGallery = data.gallery;
+        } catch (err) {
+          if (!isStaticHostFallback(err)) throw err;
+        }
+      }
+
+      if (!updatedGallery) {
+        const newItem: GalleryItem = {
+          id: `gal_${Date.now()}`,
+          title: galTitle.trim(),
           category: galCategory,
-          date: galDate,
-          caption: galCaption,
+          ...(galDate ? { date: galDate } : {}),
+          caption: galCaption.trim(),
           image: cover,
           photos: albumPhotos,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not add gallery event.');
-      setCms((prev) => (prev ? { ...prev, gallery: data.gallery } : prev));
+        };
+        const baseList = cms?.gallery || GALLERY_ITEMS;
+        updatedGallery = [newItem, ...baseList];
+        if (!hasCloudGallery) {
+          await syncGalleryItemsToFirestore(updatedGallery);
+          setHasCloudGallery(true);
+        } else {
+          await saveSingleGalleryItemToFirestore(newItem);
+        }
+      }
+
+      setCms((prev) => (prev ? { ...prev, gallery: updatedGallery } : prev));
       setGalTitle('');
       setGalCaption('');
       setGalImage('');
@@ -902,21 +1070,54 @@ export function PortalWorkspace({
       }
 
       let latestGallery = cms?.gallery || [];
-      for (const u of urlsToAdd) {
-        const res = await fetch(`/api/admin/gallery/${encodeURIComponent(eventId)}/photos`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${authToken}`,
-          },
-          body: JSON.stringify({
-            url: u,
-            caption: albumExtraCaption.trim() || undefined,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Could not add photo to event.');
-        latestGallery = data.gallery;
+      let handledViaApi = false;
+      if (authToken !== 'firebase-admin' && !isStaticHost) {
+        try {
+          for (const u of urlsToAdd) {
+            const data = await fetchApiJson<{ gallery: GalleryItem[] }>(
+              `/api/admin/gallery/${encodeURIComponent(eventId)}/photos`,
+              {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${authToken}`,
+                },
+                body: JSON.stringify({
+                  url: u,
+                  caption: albumExtraCaption.trim() || undefined,
+                }),
+              }
+            );
+            latestGallery = data.gallery;
+          }
+          handledViaApi = true;
+        } catch (err) {
+          if (!isStaticHostFallback(err)) throw err;
+        }
+      }
+
+      if (!handledViaApi) {
+        const target = latestGallery.find((g) => g.id === eventId);
+        if (!target) throw new Error('Event album not found.');
+        const existingPhotos =
+          Array.isArray(target.photos) && target.photos.length > 0
+            ? target.photos
+            : [{ url: target.image, caption: target.caption }];
+        const addedPhotos: GalleryPhoto[] = urlsToAdd.map((u) => ({
+          url: u,
+          ...(albumExtraCaption.trim() ? { caption: albumExtraCaption.trim() } : {}),
+        }));
+        const updatedItem: GalleryItem = {
+          ...target,
+          photos: [...existingPhotos, ...addedPhotos],
+        };
+        latestGallery = latestGallery.map((g) => (g.id === eventId ? updatedItem : g));
+        if (!hasCloudGallery) {
+          await syncGalleryItemsToFirestore(latestGallery);
+          setHasCloudGallery(true);
+        } else {
+          await saveSingleGalleryItemToFirestore(updatedItem);
+        }
       }
 
       setCms((prev) => (prev ? { ...prev, gallery: latestGallery } : prev));
@@ -934,16 +1135,49 @@ export function PortalWorkspace({
   async function handleRemovePhotoFromEvent(eventId: string, photoIndex: number) {
     if (!authToken) return;
     try {
-      const res = await fetch(
-        `/api/admin/gallery/${encodeURIComponent(eventId)}/photos/${photoIndex}`,
-        {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${authToken}` },
+      let updatedGallery: GalleryItem[] | null = null;
+      if (authToken !== 'firebase-admin' && !isStaticHost) {
+        try {
+          const data = await fetchApiJson<{ gallery: GalleryItem[] }>(
+            `/api/admin/gallery/${encodeURIComponent(eventId)}/photos/${photoIndex}`,
+            {
+              method: 'DELETE',
+              headers: { Authorization: `Bearer ${authToken}` },
+            }
+          );
+          updatedGallery = data.gallery;
+        } catch (err) {
+          if (!isStaticHostFallback(err)) throw err;
         }
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not remove photo.');
-      setCms((prev) => (prev ? { ...prev, gallery: data.gallery } : prev));
+      }
+
+      if (!updatedGallery) {
+        const currentGallery = cms?.gallery || [];
+        const target = currentGallery.find((g) => g.id === eventId);
+        if (!target) throw new Error('Event album not found.');
+        const currentPhotos =
+          Array.isArray(target.photos) && target.photos.length > 0
+            ? target.photos
+            : [{ url: target.image, caption: target.caption }];
+        const nextPhotos = currentPhotos.filter((_, idx) => idx !== photoIndex);
+        if (nextPhotos.length === 0) {
+          throw new Error('Keep at least 1 photo or delete the whole event.');
+        }
+        const updatedItem: GalleryItem = {
+          ...target,
+          image: nextPhotos[0].url,
+          photos: nextPhotos,
+        };
+        updatedGallery = currentGallery.map((g) => (g.id === eventId ? updatedItem : g));
+        if (!hasCloudGallery) {
+          await syncGalleryItemsToFirestore(updatedGallery);
+          setHasCloudGallery(true);
+        } else {
+          await saveSingleGalleryItemToFirestore(updatedItem);
+        }
+      }
+
+      setCms((prev) => (prev ? { ...prev, gallery: updatedGallery } : prev));
       await onSiteDataUpdated();
       onNotify('Photo removed from event album.');
     } catch (err) {
@@ -954,13 +1188,33 @@ export function PortalWorkspace({
   async function handleDeleteGallery(id: string) {
     if (!authToken) return;
     try {
-      const res = await fetch(`/api/admin/gallery/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${authToken}` },
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Delete failed.');
-      setCms((prev) => (prev ? { ...prev, gallery: data.gallery } : prev));
+      let updatedGallery: GalleryItem[] | null = null;
+      if (authToken !== 'firebase-admin' && !isStaticHost) {
+        try {
+          const data = await fetchApiJson<{ gallery: GalleryItem[] }>(
+            `/api/admin/gallery/${encodeURIComponent(id)}`,
+            {
+              method: 'DELETE',
+              headers: { Authorization: `Bearer ${authToken}` },
+            }
+          );
+          updatedGallery = data.gallery;
+        } catch (err) {
+          if (!isStaticHostFallback(err)) throw err;
+        }
+      }
+
+      if (!updatedGallery) {
+        updatedGallery = (cms?.gallery || []).filter((g) => g.id !== id);
+        if (!hasCloudGallery) {
+          await syncGalleryItemsToFirestore(updatedGallery);
+          setHasCloudGallery(true);
+        } else {
+          await deleteGalleryItemFromFirestore(id);
+        }
+      }
+
+      setCms((prev) => (prev ? { ...prev, gallery: updatedGallery } : prev));
       await onSiteDataUpdated();
       onNotify('Event removed from gallery.');
     } catch (err) {
@@ -981,7 +1235,10 @@ export function PortalWorkspace({
       let uploadedUrl = '';
       let storage: 'google_drive' | 'local' = 'local';
       try {
-        const res = await fetch(endpoint, {
+        if (authToken === 'firebase-admin' || isStaticHost) {
+          throw new Error('STATIC_HOSTING');
+        }
+        const data = await fetchApiJson<{ url: string; storage?: string }>(endpoint, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -989,16 +1246,10 @@ export function PortalWorkspace({
           },
           body: JSON.stringify({ dataUrl: prepared.dataUrl, prefix: 'tc_copy', category: 'tc_file' }),
         });
-        if (res.status === 404 || res.status === 405) {
-          throw new Error('STATIC_HOSTING');
-        }
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'File upload failed.');
-        uploadedUrl = data.url as string;
+        uploadedUrl = data.url;
         storage = data.storage === 'google_drive' ? 'google_drive' : 'local';
       } catch (serverErr) {
-        const msg = serverErr instanceof Error ? serverErr.message : '';
-        if (msg === 'STATIC_HOSTING' || msg.includes('Failed to fetch')) {
+        if (isStaticHostFallback(serverErr)) {
           const saved = getSavedDriveBridgeConfig();
           const driveRes = await uploadFileViaAppsScriptBrowser({
             appsScriptUrl: (appsScriptUrl || saved.googleAppsScriptUrl || '').trim(),
@@ -1032,33 +1283,64 @@ export function PortalWorkspace({
     if (!authToken) return;
     setTcSaving(true);
     try {
-      const res = await fetch('/api/admin/tc', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({
-          id: tcEditId,
-          admissionNo: tcAdmNo,
-          tcNo,
-          studentName: tcStudent,
-          fatherName: tcFather,
-          motherName: tcMother,
-          dob: tcDob,
+      let updatedTcs: TransferCertificate[] | null = null;
+      if (authToken !== 'firebase-admin' && !isStaticHost) {
+        try {
+          const data = await fetchApiJson<{ transferCertificates: TransferCertificate[] }>(
+            '/api/admin/tc',
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${authToken}`,
+              },
+              body: JSON.stringify({
+                id: tcEditId,
+                admissionNo: tcAdmNo,
+                tcNo,
+                studentName: tcStudent,
+                fatherName: tcFather,
+                motherName: tcMother,
+                dob: tcDob,
+                classLeft: tcClassLeft,
+                issueDate: tcIssueDate,
+                session: tcSession,
+                status: tcStatus,
+                remarks: tcRemarks,
+                scannedFileUrl: tcScannedFileUrl,
+              }),
+            }
+          );
+          updatedTcs = data.transferCertificates;
+        } catch (err) {
+          if (!isStaticHostFallback(err)) throw err;
+        }
+      }
+
+      if (!updatedTcs) {
+        const record: TransferCertificate = {
+          id: tcEditId || `tc_${Date.now()}`,
+          admissionNo: tcAdmNo.trim(),
+          tcNo: tcNo.trim(),
+          studentName: tcStudent.trim(),
+          fatherName: tcFather.trim(),
+          motherName: tcMother.trim(),
+          dob: tcDob.trim(),
           classLeft: tcClassLeft,
           issueDate: tcIssueDate,
-          session: tcSession,
+          session: tcSession.trim(),
           status: tcStatus,
-          remarks: tcRemarks,
-          scannedFileUrl: tcScannedFileUrl,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to save TC.');
-      setCms((prev) =>
-        prev ? { ...prev, transferCertificates: data.transferCertificates } : prev
-      );
+          ...(tcRemarks.trim() ? { remarks: tcRemarks.trim() } : {}),
+          ...(tcScannedFileUrl.trim() ? { scannedFileUrl: tcScannedFileUrl.trim() } : {}),
+        };
+        await syncTransferCertificatesToFirestore([record]);
+        const currentTcs = cms?.transferCertificates || [];
+        updatedTcs = tcEditId
+          ? currentTcs.map((item) => (item.id === tcEditId ? record : item))
+          : [record, ...currentTcs];
+      }
+
+      setCms((prev) => (prev ? { ...prev, transferCertificates: updatedTcs } : prev));
       setTcEditId(undefined);
       setTcAdmNo('');
       setTcNo('');
@@ -1080,13 +1362,28 @@ export function PortalWorkspace({
   async function handleDeleteInquiry(id: string) {
     if (!authToken) return;
     try {
-      const res = await fetch(`/api/admin/inquiries/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${authToken}` },
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not remove inquiry.');
-      setCms((prev) => (prev ? { ...prev, inquiries: data.inquiries } : prev));
+      let updatedInquiries: CmsAdminState['inquiries'] | null = null;
+      if (authToken !== 'firebase-admin' && !isStaticHost) {
+        try {
+          const data = await fetchApiJson<{ inquiries: CmsAdminState['inquiries'] }>(
+            `/api/admin/inquiries/${encodeURIComponent(id)}`,
+            {
+              method: 'DELETE',
+              headers: { Authorization: `Bearer ${authToken}` },
+            }
+          );
+          updatedInquiries = data.inquiries;
+        } catch (err) {
+          if (!isStaticHostFallback(err)) throw err;
+        }
+      }
+
+      if (!updatedInquiries) {
+        await deleteInquiryFromFirestore(id);
+        updatedInquiries = (cms?.inquiries || []).filter((inq) => inq.id !== id);
+      }
+
+      setCms((prev) => (prev ? { ...prev, inquiries: updatedInquiries } : prev));
       onNotify('Inquiry removed.');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Delete failed.', 'error');
@@ -1125,15 +1422,29 @@ export function PortalWorkspace({
   async function handleDeleteTc(id: string) {
     if (!authToken) return;
     try {
-      const res = await fetch(`/api/admin/tc/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${authToken}` },
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Delete failed.');
-      setCms((prev) =>
-        prev ? { ...prev, transferCertificates: data.transferCertificates } : prev
-      );
+      let updatedTcs: TransferCertificate[] | null = null;
+      if (authToken !== 'firebase-admin' && !isStaticHost) {
+        try {
+          const data = await fetchApiJson<{ transferCertificates: TransferCertificate[] }>(
+            `/api/admin/tc/${encodeURIComponent(id)}`,
+            {
+              method: 'DELETE',
+              headers: { Authorization: `Bearer ${authToken}` },
+            }
+          );
+          updatedTcs = data.transferCertificates;
+        } catch (err) {
+          if (!isStaticHostFallback(err)) throw err;
+        }
+      }
+
+      if (!updatedTcs) {
+        const target = (cms?.transferCertificates || []).find((tc) => tc.id === id);
+        await deleteTransferCertificateFromFirestore(id, target?.admissionNo, target?.tcNo);
+        updatedTcs = (cms?.transferCertificates || []).filter((tc) => tc.id !== id);
+      }
+
+      setCms((prev) => (prev ? { ...prev, transferCertificates: updatedTcs } : prev));
       await onSiteDataUpdated();
       onNotify('TC record deleted.');
     } catch (err) {
@@ -1165,19 +1476,37 @@ export function PortalWorkspace({
     if (!authToken || !brandingForm) return;
     setBrandingSaving(true);
     try {
-      const res = await fetch('/api/admin/branding', {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify(brandingForm),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not update branding.');
-      setCms((prev) => (prev ? { ...prev, branding: data.branding } : prev));
+      let savedBranding: BrandingData | null = null;
+      if (authToken !== 'firebase-admin' && !isStaticHost) {
+        try {
+          const data = await fetchApiJson<{ branding: BrandingData }>('/api/admin/branding', {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${authToken}`,
+            },
+            body: JSON.stringify(brandingForm),
+          });
+          savedBranding = data.branding;
+        } catch (err) {
+          if (!isStaticHostFallback(err)) throw err;
+        }
+      }
+
+      if (!savedBranding) {
+        await syncBrandingToFirestore(brandingForm);
+        savedBranding = brandingForm;
+      } else if (firebaseUser) {
+        try {
+          await syncBrandingToFirestore(savedBranding);
+        } catch {
+          // Non-fatal mirror failure when using Express server
+        }
+      }
+
+      setCms((prev) => (prev ? { ...prev, branding: savedBranding } : prev));
       await onSiteDataUpdated();
-      onNotify('School logo & leadership photos updated live!');
+      onNotify('School logo, contact numbers & branding updated live!');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Update failed.', 'error');
     } finally {
@@ -1190,35 +1519,67 @@ export function PortalWorkspace({
     if (!authToken) return;
     setIntegrationSaving(true);
     try {
-      const res = await fetch('/api/admin/integrations', {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({
-          googleAppsScriptUrl: appsScriptUrl,
-          notificationEmail,
-          driveArchiveFolderUrl,
+      let savedPayload: {
+        googleAppsScriptUrl: string;
+        notificationEmail: string;
+        driveArchiveFolderUrl: string;
+        maxUploadSizeKb?: MaxUploadSizeKb;
+        erpConfig: ErpConfig;
+      } | null = null;
+
+      if (authToken !== 'firebase-admin' && !isStaticHost) {
+        try {
+          savedPayload = await fetchApiJson<{
+            googleAppsScriptUrl: string;
+            notificationEmail: string;
+            driveArchiveFolderUrl: string;
+            maxUploadSizeKb?: MaxUploadSizeKb;
+            erpConfig: ErpConfig;
+          }>('/api/admin/integrations', {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${authToken}`,
+            },
+            body: JSON.stringify({
+              googleAppsScriptUrl: appsScriptUrl,
+              notificationEmail,
+              driveArchiveFolderUrl,
+              maxUploadSizeKb,
+              erpConfig: erpForm,
+            }),
+          });
+        } catch (err) {
+          if (!isStaticHostFallback(err)) throw err;
+        }
+      }
+
+      if (!savedPayload) {
+        await saveUploadLimitToFirestore(maxUploadSizeKb);
+        await syncErpConfigToFirestore(erpForm);
+        savedPayload = {
+          googleAppsScriptUrl: appsScriptUrl.trim(),
+          notificationEmail: notificationEmail.trim() || SCHOOL_INFO.email,
+          driveArchiveFolderUrl: driveArchiveFolderUrl.trim(),
           maxUploadSizeKb,
           erpConfig: erpForm,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not save integration settings.');
+        };
+      }
+
       saveDriveBridgeConfig({
-        googleAppsScriptUrl: data.googleAppsScriptUrl || '',
-        driveArchiveFolderUrl: data.driveArchiveFolderUrl || '',
+        googleAppsScriptUrl: savedPayload.googleAppsScriptUrl || '',
+        driveArchiveFolderUrl: savedPayload.driveArchiveFolderUrl || '',
+        notificationEmail: savedPayload.notificationEmail || '',
       });
       setCms((prev) =>
         prev
           ? {
               ...prev,
-              googleAppsScriptUrl: data.googleAppsScriptUrl,
-              notificationEmail: data.notificationEmail,
-              driveArchiveFolderUrl: data.driveArchiveFolderUrl,
-              maxUploadSizeKb: normalizeUploadSizeKb(data.maxUploadSizeKb),
-              erpConfig: data.erpConfig,
+              googleAppsScriptUrl: savedPayload.googleAppsScriptUrl,
+              notificationEmail: savedPayload.notificationEmail,
+              driveArchiveFolderUrl: savedPayload.driveArchiveFolderUrl,
+              maxUploadSizeKb: normalizeUploadSizeKb(savedPayload.maxUploadSizeKb),
+              erpConfig: savedPayload.erpConfig,
             }
           : prev
       );
@@ -1240,21 +1601,59 @@ export function PortalWorkspace({
     setTestingAppsScript(true);
     setTestSyncFeedback(null);
     try {
-      const res = await fetch('/api/admin/test-apps-script', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({
-          googleAppsScriptUrl: appsScriptUrl.trim(),
-          notificationEmail: notificationEmail.trim(),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Apps Script test failed.');
+      let data: { emailError?: string; emailSentTo?: string } | null = null;
+      if (authToken !== 'firebase-admin' && !isStaticHost) {
+        try {
+          data = await fetchApiJson<{ emailError?: string; emailSentTo?: string }>(
+            '/api/admin/test-apps-script',
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${authToken}`,
+              },
+              body: JSON.stringify({
+                googleAppsScriptUrl: appsScriptUrl.trim(),
+                notificationEmail: notificationEmail.trim(),
+              }),
+            }
+          );
+        } catch (err) {
+          if (!isStaticHostFallback(err)) throw err;
+        }
       }
+
+      if (!data) {
+        const res = await fetch(appsScriptUrl.trim(), {
+          method: 'POST',
+          redirect: 'follow',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            school: SCHOOL_INFO.name,
+            affiliationNo: SCHOOL_INFO.affiliationNo,
+            eventType: 'TEST_SYNC',
+            notificationEmail: notificationEmail.trim(),
+            payload: {
+              referenceId: `TEST-${Date.now().toString().slice(-4)}`,
+              studentName: 'Admin Bridge Test',
+              parentName: 'School Office',
+              applyingClass: 'Nursery',
+              parentMobile: '7505749760',
+              villageTown: 'Nayansand',
+              inquiryType: 'Admin Test Sync',
+              source: 'Cloudflare Admin Panel',
+            },
+          }),
+        });
+        const text = (await res.text()).trim();
+        if (text.startsWith('<')) {
+          throw new Error(
+            'Apps Script needs "Who has access: Anyone" deployed as a New Version.'
+          );
+        }
+        data = JSON.parse(text) as { emailError?: string; emailSentTo?: string };
+      }
+
       if (data.emailError) {
         setTestSyncFeedback(
           `Sheet connected, but Gmail alert returned an error: ${data.emailError}. Open Apps Script -> select "authorizePermissionsAndTest" -> click Run once to grant Gmail permission, then Deploy -> New version.`
@@ -1301,28 +1700,78 @@ export function PortalWorkspace({
     if (!file || !authToken) return;
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text);
-      const res = await fetch('/api/admin/import', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({ data: parsed }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Import failed.');
-      setCms(data);
-      setBrandingForm(data.branding);
-      setAppsScriptUrl(data.googleAppsScriptUrl || '');
-      setNotificationEmail(data.notificationEmail || SCHOOL_INFO.email);
-      setDriveArchiveFolderUrl(data.driveArchiveFolderUrl || '');
-      setMaxUploadSizeKb(normalizeUploadSizeKb(data.maxUploadSizeKb));
-      setErpForm(data.erpConfig);
+      const parsed = JSON.parse(text) as Partial<CmsAdminState>;
+      let restored: CmsAdminState | null = null;
+
+      if (authToken !== 'firebase-admin' && !isStaticHost) {
+        try {
+          restored = await fetchApiJson<CmsAdminState>('/api/admin/import', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${authToken}`,
+            },
+            body: JSON.stringify({ data: parsed }),
+          });
+        } catch (err) {
+          if (!isStaticHostFallback(err)) throw err;
+        }
+      }
+
+      if (!restored) {
+        const nextLimit = normalizeUploadSizeKb(parsed.maxUploadSizeKb);
+        const nextBranding = { ...DEFAULT_BRANDING, ...(parsed.branding || {}) };
+        const nextGallery =
+          Array.isArray(parsed.gallery) && parsed.gallery.length > 0
+            ? parsed.gallery
+            : GALLERY_ITEMS;
+        const nextTcs = Array.isArray(parsed.transferCertificates)
+          ? parsed.transferCertificates
+          : [];
+        const nextDisclosure = parsed.disclosure || DEFAULT_DISCLOSURE_DATA;
+        const nextErp = parsed.erpConfig || erpForm;
+
+        await saveUploadLimitToFirestore(nextLimit);
+        await syncBrandingToFirestore(nextBranding);
+        await syncErpConfigToFirestore(nextErp);
+        await syncDisclosureToFirestore(nextDisclosure);
+        await syncGalleryItemsToFirestore(nextGallery);
+        if (nextTcs.length > 0) {
+          await syncTransferCertificatesToFirestore(nextTcs);
+        }
+        setHasCloudGallery(true);
+        saveDriveBridgeConfig({
+          googleAppsScriptUrl: parsed.googleAppsScriptUrl || '',
+          driveArchiveFolderUrl: parsed.driveArchiveFolderUrl || '',
+          notificationEmail: parsed.notificationEmail || '',
+        });
+        restored = {
+          branding: nextBranding,
+          gallery: nextGallery,
+          transferCertificates: nextTcs,
+          disclosure: nextDisclosure,
+          inquiries: Array.isArray(parsed.inquiries) ? parsed.inquiries : cms?.inquiries || [],
+          googleAppsScriptUrl: parsed.googleAppsScriptUrl || '',
+          notificationEmail: parsed.notificationEmail || SCHOOL_INFO.email,
+          driveArchiveFolderUrl: parsed.driveArchiveFolderUrl || '',
+          maxUploadSizeKb: nextLimit,
+          erpConfig: nextErp,
+        };
+      }
+
+      setCms(restored);
+      setBrandingForm(restored.branding);
+      setAppsScriptUrl(restored.googleAppsScriptUrl || '');
+      setNotificationEmail(restored.notificationEmail || SCHOOL_INFO.email);
+      setDriveArchiveFolderUrl(restored.driveArchiveFolderUrl || '');
+      setMaxUploadSizeKb(normalizeUploadSizeKb(restored.maxUploadSizeKb));
+      setErpForm(restored.erpConfig);
       await onSiteDataUpdated();
       onNotify('Database restored from backup successfully!');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Invalid backup file.', 'error');
+    } finally {
+      e.target.value = '';
     }
   }
 
@@ -1368,6 +1817,9 @@ export function PortalWorkspace({
               <button
                 type="button"
                 onClick={() => {
+                  if (authToken === 'firebase-admin' || isStaticHost) {
+                    void signOutFirebaseAdmin().catch(() => {});
+                  }
                   onAuthChange(null);
                   setCms(null);
                   onNotify('Signed out of Admin Panel.');
@@ -1539,6 +1991,50 @@ export function PortalWorkspace({
                       </>
                     )}
                   </form>
+                ) : isStaticHost ? (
+                  <div className="rounded-2xl border border-slate-200 p-6 space-y-5 bg-slate-50/50">
+                    <div className="flex items-start gap-3">
+                      <div className="w-10 h-10 rounded-xl bg-[#7C1D26] text-white flex items-center justify-center shrink-0">
+                        <ShieldCheck className="w-5 h-5" aria-hidden="true" />
+                      </div>
+                      <div>
+                        <h3 className="text-base font-bold text-[#7C1D26]">
+                          Admin &amp; Content Manager Login
+                        </h3>
+                        <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                          Sign in with your authorized school Google Admin account (
+                          <span className="font-mono font-semibold text-slate-800">
+                            {GOOGLE_ADMIN_EMAIL}
+                          </span>
+                          ) to update Events &amp; Gallery, Transfer Certificates, CBSE Mandatory
+                          Disclosure, Branding &amp; Numbers, and Google Drive Sync.
+                        </p>
+                      </div>
+                    </div>
+
+                    {authError && (
+                      <p
+                        role="alert"
+                        className="text-xs font-medium text-red-700 bg-red-50 border border-red-200 px-3.5 py-2.5 rounded-xl leading-relaxed"
+                      >
+                        {authError}
+                      </p>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={authBusy}
+                      onClick={handleStaticGoogleLogin}
+                      className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#F59E0B] hover:bg-amber-400 text-[#4E1016] font-bold text-sm transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>
+                        {authBusy
+                          ? 'Opening Google Admin Sign-In...'
+                          : 'Sign in with Google Admin'}
+                      </span>
+                    </button>
+                  </div>
                 ) : (
                   <form
                     onSubmit={handleAuthSubmit}
@@ -2655,6 +3151,10 @@ export function PortalWorkspace({
                               onClick={() => {
                                 signOutFirebaseAdmin().then(() => {
                                   setFirebaseStats(null);
+                                  if (isStaticHost || authToken === 'firebase-admin') {
+                                    onAuthChange(null);
+                                    setCms(null);
+                                  }
                                   onNotify('Signed out from Firebase Google Admin.');
                                 });
                               }}
@@ -2906,8 +3406,8 @@ export function PortalWorkspace({
                     </div>
                   </form>
 
-                  {/* Security & Password Management */}
-                  {!hasEnvPasscode && (
+                  {/* Security & Password Management (Node.js server mode only) */}
+                  {!isStaticHost && authToken !== 'firebase-admin' && !hasEnvPasscode && (
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                       <form
                         onSubmit={handleChangePassword}

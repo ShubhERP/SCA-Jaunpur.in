@@ -3,6 +3,7 @@ const BRIDGE_STORAGE_KEY = 'sca_admin_drive_bridge_v1';
 export interface DriveBridgeConfig {
   googleAppsScriptUrl: string;
   driveArchiveFolderUrl: string;
+  notificationEmail?: string;
 }
 
 export function extractGoogleDriveFileId(rawUrl: string): string | null {
@@ -44,19 +45,21 @@ export function saveDriveBridgeConfig(config: DriveBridgeConfig): void {
 export function getSavedDriveBridgeConfig(): DriveBridgeConfig {
   try {
     if (typeof window === 'undefined') {
-      return { googleAppsScriptUrl: '', driveArchiveFolderUrl: '' };
+      return { googleAppsScriptUrl: '', driveArchiveFolderUrl: '', notificationEmail: '' };
     }
     const raw = window.localStorage.getItem(BRIDGE_STORAGE_KEY);
-    if (!raw) return { googleAppsScriptUrl: '', driveArchiveFolderUrl: '' };
+    if (!raw) return { googleAppsScriptUrl: '', driveArchiveFolderUrl: '', notificationEmail: '' };
     const parsed = JSON.parse(raw) as Partial<DriveBridgeConfig>;
     return {
       googleAppsScriptUrl:
         typeof parsed.googleAppsScriptUrl === 'string' ? parsed.googleAppsScriptUrl.trim() : '',
       driveArchiveFolderUrl:
         typeof parsed.driveArchiveFolderUrl === 'string' ? parsed.driveArchiveFolderUrl.trim() : '',
+      notificationEmail:
+        typeof parsed.notificationEmail === 'string' ? parsed.notificationEmail.trim() : '',
     };
   } catch {
-    return { googleAppsScriptUrl: '', driveArchiveFolderUrl: '' };
+    return { googleAppsScriptUrl: '', driveArchiveFolderUrl: '', notificationEmail: '' };
   }
 }
 

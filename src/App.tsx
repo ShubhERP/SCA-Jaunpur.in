@@ -28,6 +28,7 @@ import {
   type MandatoryDisclosureData,
 } from './data/schoolData';
 import type { SeoPagePath } from './data/seoContent';
+import { isStaticHostResponse } from './lib/apiFallback';
 import { fetchPublicSiteDataFromFirestore, testFirestoreConnection } from './lib/firebase';
 import {
   applyRouteSeoHead,
@@ -65,7 +66,7 @@ export default function App() {
   const loadSiteData = useCallback(async () => {
     try {
       const res = await fetch('/api/site-data');
-      if (res.ok) {
+      if (res.ok && !isStaticHostResponse(res)) {
         const data = await res.json();
         if (data.branding) setBranding(data.branding);
         if (Array.isArray(data.gallery) && data.gallery.length > 0) {
