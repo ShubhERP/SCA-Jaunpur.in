@@ -1,7 +1,11 @@
-import { initializeApp } from 'firebase/app';
+import { getApps, initializeApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
+  createUserWithEmailAndPassword,
   getAuth,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
   type User,
@@ -36,7 +40,7 @@ export const auth = getAuth(app);
 
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const FIREBASE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
-export const GOOGLE_ADMIN_EMAIL = 'niceShubhamg@gmail.com';
+export const GOOGLE_ADMIN_EMAIL = 'shubherp@gmail.com';
 
 export enum OperationType {
   CREATE = 'create',
@@ -115,6 +119,129 @@ export async function signInFirebaseAdmin(): Promise<User> {
 
 export async function signOutFirebaseAdmin(): Promise<void> {
   await signOut(auth);
+}
+
+export async function signInFirebaseWithEmailPassword(
+  email: string,
+  password: string
+): Promise<User> {
+  const cred = await signInWithEmailAndPassword(auth, email.trim().toLowerCase(), password);
+  return cred.user;
+}
+
+export async function sendFirebasePasswordReset(email: string): Promise<void> {
+  await sendPasswordResetEmail(auth, email.trim().toLowerCase());
+}
+
+export async function resendFirebaseVerificationEmail(): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('Sign in first to resend the verification email.');
+  }
+  await sendEmailVerification(auth.currentUser);
+}
+
+export interface AdminUserRecord {
+  uid: string;
+  email: string;
+  role: 'admin';
+  createdAt: string;
+}
+
+export async function createSecondaryAdminAccount(
+  email: string,
+  password: string
+): Promise<AdminUserRecord> {
+  const owner = auth.currentUser;
+  if (!owner) {
+    throw new Error('Sign in as an authorized Admin first.');
+  }
+  const normalizedEmail = email.trim().toLowerCase();
+  if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+    throw new Error('Enter a valid email address for the new Admin user.');
+  }
+  if (password.length < 6) {
+    throw new Error('Password must be at least 6 characters long.');
+  }
+
+  const secondaryName = 'sca-admin-creator';
+  const secondaryApp =
+    getApps().find((a) => a.name === secondaryName) ||
+    initializeApp(firebaseConfig, secondaryName);
+  const secondaryAuth = getAuth(secondaryApp);
+
+  let newUid = '';
+  try {
+    const cred = await createUserWithEmailAndPassword(
+      secondaryAuth,
+      normalizedEmail,
+      password
+    );
+    newUid = cred.user.uid;
+    await sendEmailVerification(cred.user).catch(() => {
+      // Non-fatal; admin can resend from login screen
+    });
+  } finally {
+    await signOut(secondaryAuth).catch(() => {});
+  }
+
+  const path = `admins/${newUid}`;
+  try {
+    await setDoc(doc(db, 'admins', newUid), {
+      uid: newUid,
+      email: normalizedEmail,
+      role: 'admin',
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  return {
+    uid: newUid,
+    email: normalizedEmail,
+    role: 'admin',
+    createdAt: new Date().toISOString(),
+  };
+}
+
+export async function fetchAdminUsersFromFirestore(): Promise<AdminUserRecord[]> {
+  if (!auth.currentUser) return [];
+  const path = 'admins';
+  try {
+    const snap = await getDocs(query(collection(db, 'admins'), limit(50)));
+    return snap.docs
+      .map((d) => {
+        const data = d.data() as DocumentData;
+        const ts = data.createdAt;
+        const createdAt =
+          ts instanceof Timestamp
+            ? ts.toDate().toISOString()
+            : typeof ts?.toDate === 'function'
+            ? ts.toDate().toISOString()
+            : '';
+        return {
+          uid: String(data.uid || d.id),
+          email: String(data.email || ''),
+          role: 'admin' as const,
+          createdAt,
+        };
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function removeAdminUserFromFirestore(uid: string): Promise<void> {
+  if (!auth.currentUser) throw new Error('Sign in as Admin first.');
+  const safeId = uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  if (!safeId) return;
+  const path = `admins/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'admins', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
 }
 
 export async function verifyFirebaseAdminUser(user: User | null): Promise<boolean> {

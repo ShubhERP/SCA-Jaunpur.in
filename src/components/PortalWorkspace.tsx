@@ -56,16 +56,21 @@ import {
 import {
   FIREBASE_DATABASE_ID,
   FIREBASE_PROJECT_ID,
-  GOOGLE_ADMIN_EMAIL,
   auth,
+  createSecondaryAdminAccount,
   deleteGalleryItemFromFirestore,
   deleteInquiryFromFirestore,
   deleteTransferCertificateFromFirestore,
   fetchAdminCmsFromFirestore,
+  fetchAdminUsersFromFirestore,
   getFirestoreSummaryCounts,
+  removeAdminUserFromFirestore,
+  resendFirebaseVerificationEmail,
   saveSingleGalleryItemToFirestore,
   saveUploadLimitToFirestore,
+  sendFirebasePasswordReset,
   signInFirebaseAdmin,
+  signInFirebaseWithEmailPassword,
   signOutFirebaseAdmin,
   syncBrandingToFirestore,
   syncDisclosureToFirestore,
@@ -73,6 +78,7 @@ import {
   syncGalleryItemsToFirestore,
   syncTransferCertificatesToFirestore,
   verifyFirebaseAdminUser,
+  type AdminUserRecord,
 } from '../lib/firebase';
 import {
   getSavedDriveBridgeConfig,
@@ -370,6 +376,8 @@ export function PortalWorkspace({
   // Admin CMS data
   const [cms, setCms] = useState<CmsAdminState | null>(null);
   const [cmsLoading, setCmsLoading] = useState(false);
+  const [cmsError, setCmsError] = useState<string | null>(null);
+  const [cmsReloadTick, setCmsReloadTick] = useState(0);
 
   // Gallery upload state (supports multi-photo Event Albums)
   const [galTitle, setGalTitle] = useState('');
@@ -430,6 +438,16 @@ export function PortalWorkspace({
   const [erpUserId, setErpUserId] = useState('');
   const [erpNotice, setErpNotice] = useState<string | null>(null);
 
+  // Cloud Email/Password login & multi-admin user management
+  const [cloudEmail, setCloudEmail] = useState('');
+  const [cloudPassword, setCloudPassword] = useState('');
+  const [needsEmailVerification, setNeedsEmailVerification] = useState(false);
+  const [adminUsers, setAdminUsers] = useState<AdminUserRecord[]>([]);
+  const [adminUsersLoading, setAdminUsersLoading] = useState(false);
+  const [newAdminEmail, setNewAdminEmail] = useState('');
+  const [newAdminPassword, setNewAdminPassword] = useState('');
+  const [adminUsersBusy, setAdminUsersBusy] = useState(false);
+
   useEffect(() => {
     setAdminTab(initialAdminTab);
   }, [initialAdminTab]);
@@ -466,6 +484,17 @@ export function PortalWorkspace({
       })
       .catch(() => {
         // Ignore summary errors when user is not the authorized admin
+      });
+    setAdminUsersLoading(true);
+    fetchAdminUsersFromFirestore()
+      .then((list) => {
+        if (!cancelled) setAdminUsers(list);
+      })
+      .catch(() => {
+        // Ignore if user is not an authorized admin
+      })
+      .finally(() => {
+        if (!cancelled) setAdminUsersLoading(false);
       });
     return () => {
       cancelled = true;
@@ -534,6 +563,7 @@ export function PortalWorkspace({
 
     async function loadAdminCms() {
       setCmsLoading(true);
+      setCmsError(null);
       try {
         if (authToken === 'firebase-admin' || isStaticHost) {
           throw new Error('STATIC_HOSTING');
@@ -604,18 +634,21 @@ export function PortalWorkspace({
             }
             return;
           } catch (cloudErr) {
+            const msg =
+              cloudErr instanceof Error
+                ? cloudErr.message
+                : 'Failed to load Firebase Admin data.';
             if (!cancelled) {
-              onNotify(
-                cloudErr instanceof Error
-                  ? cloudErr.message
-                  : 'Failed to load Firebase Admin data.',
-                'error'
-              );
+              setCmsError(msg);
+              onNotify(msg, 'error');
             }
             return;
           }
         }
-        if (!cancelled) onNotify('Failed to load Admin CMS data.', 'error');
+        if (!cancelled) {
+          setCmsError('Failed to load Admin CMS data.');
+          onNotify('Failed to load Admin CMS data.', 'error');
+        }
       } finally {
         if (!cancelled) setCmsLoading(false);
       }
@@ -625,12 +658,37 @@ export function PortalWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [open, authToken, isStaticHost, onAuthChange, onNotify]);
+  }, [open, authToken, isStaticHost, cmsReloadTick, onAuthChange, onNotify]);
 
   if (!open) return null;
 
+  function formatFirebaseAuthError(err: unknown): string {
+    const rawMsg = err instanceof Error ? err.message : 'Authentication failed.';
+    if (rawMsg.includes('auth/unauthorized-domain')) {
+      return `This domain (${window.location.hostname}) is not yet added in Firebase Console → Authentication → Settings → Authorized domains.`;
+    }
+    if (rawMsg.includes('auth/operation-not-allowed')) {
+      return 'Email/Password sign-in is not enabled yet. Open Firebase Console → Authentication → Sign-in method → enable Email/Password.';
+    }
+    if (
+      rawMsg.includes('auth/invalid-credential') ||
+      rawMsg.includes('auth/wrong-password') ||
+      rawMsg.includes('auth/user-not-found')
+    ) {
+      return 'Incorrect email or password. Please check and try again.';
+    }
+    if (rawMsg.includes('auth/email-already-in-use')) {
+      return 'An account with this email already exists. Ask them to sign in or send a password reset link.';
+    }
+    if (rawMsg.includes('auth/too-many-requests')) {
+      return 'Too many attempts. Please wait a few minutes and try again.';
+    }
+    return rawMsg;
+  }
+
   async function handleStaticGoogleLogin() {
     setAuthError(null);
+    setNeedsEmailVerification(false);
     setAuthBusy(true);
     try {
       const user = await signInFirebaseAdmin();
@@ -638,22 +696,130 @@ export function PortalWorkspace({
       if (!isAuthorized) {
         await signOutFirebaseAdmin().catch(() => {});
         throw new Error(
-          `Access denied for ${user.email || 'this Google account'}. Please sign in with ${GOOGLE_ADMIN_EMAIL}.`
+          `Access denied for ${user.email || 'this account'}. Ask the school owner to add your account as an Admin.`
         );
       }
       onAuthChange('firebase-admin');
-      onNotify(`Signed in as ${user.email || 'Google Admin'}.`);
+      onNotify(`Signed in as ${user.email || 'Admin'}.`);
     } catch (err) {
-      const rawMsg = err instanceof Error ? err.message : 'Google Admin sign-in failed.';
-      if (rawMsg.includes('auth/unauthorized-domain')) {
-        setAuthError(
-          `This domain (${window.location.hostname}) is not yet added in Firebase Console -> Authentication -> Settings -> Authorized domains.`
-        );
-      } else {
-        setAuthError(rawMsg);
-      }
+      setAuthError(formatFirebaseAuthError(err));
     } finally {
       setAuthBusy(false);
+    }
+  }
+
+  async function handleCloudEmailLogin(e: FormEvent) {
+    e.preventDefault();
+    setAuthError(null);
+    setNeedsEmailVerification(false);
+    if (!cloudEmail.trim() || !cloudPassword) {
+      setAuthError('Please enter your admin email and password.');
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      const user = await signInFirebaseWithEmailPassword(cloudEmail, cloudPassword);
+      if (!user.emailVerified) {
+        setNeedsEmailVerification(true);
+        setAuthError(
+          `Please verify your email (${user.email}) by clicking the verification link in your inbox, then sign in again.`
+        );
+        return;
+      }
+      const isAuthorized = await verifyFirebaseAdminUser(user);
+      if (!isAuthorized) {
+        await signOutFirebaseAdmin().catch(() => {});
+        throw new Error(
+          `Access denied for ${user.email || 'this account'}. Ask the school owner to grant Admin access.`
+        );
+      }
+      setCloudPassword('');
+      onAuthChange('firebase-admin');
+      onNotify(`Signed in as ${user.email || 'Admin'}.`);
+    } catch (err) {
+      setAuthError(formatFirebaseAuthError(err));
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function handleCloudPasswordReset() {
+    setAuthError(null);
+    if (!cloudEmail.trim()) {
+      setAuthError('Enter your email address above first, then click Forgot password.');
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      await sendFirebasePasswordReset(cloudEmail);
+      onNotify(`Password reset link sent to ${cloudEmail.trim()}. Check your inbox/spam folder.`);
+    } catch (err) {
+      setAuthError(formatFirebaseAuthError(err));
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function handleResendVerification() {
+    setAuthBusy(true);
+    try {
+      await resendFirebaseVerificationEmail();
+      onNotify('Verification email sent! Click the link in your inbox, then sign in again.');
+    } catch (err) {
+      setAuthError(formatFirebaseAuthError(err));
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function handleCreateAdminUser(e: FormEvent) {
+    e.preventDefault();
+    if (!firebaseUser) {
+      onNotify('Sign in to Cloud Admin first.', 'error');
+      return;
+    }
+    setAdminUsersBusy(true);
+    try {
+      const created = await createSecondaryAdminAccount(newAdminEmail, newAdminPassword);
+      setAdminUsers((prev) => [created, ...prev.filter((u) => u.uid !== created.uid)]);
+      setNewAdminEmail('');
+      setNewAdminPassword('');
+      onNotify(
+        `Created Admin account for ${created.email}. A verification link has been sent—they must click it once before signing in.`
+      );
+    } catch (err) {
+      onNotify(formatFirebaseAuthError(err), 'error');
+    } finally {
+      setAdminUsersBusy(false);
+    }
+  }
+
+  async function handleRemoveAdminUser(target: AdminUserRecord) {
+    if (firebaseUser && target.uid === firebaseUser.uid) {
+      onNotify('You cannot remove your own currently signed-in account.', 'error');
+      return;
+    }
+    setAdminUsersBusy(true);
+    try {
+      await removeAdminUserFromFirestore(target.uid);
+      setAdminUsers((prev) => prev.filter((u) => u.uid !== target.uid));
+      onNotify(`Admin access revoked for ${target.email}.`);
+    } catch (err) {
+      onNotify(formatFirebaseAuthError(err), 'error');
+    } finally {
+      setAdminUsersBusy(false);
+    }
+  }
+
+  async function handleSendResetForAdmin(email: string) {
+    setAdminUsersBusy(true);
+    try {
+      await sendFirebasePasswordReset(email);
+      onNotify(`Password reset email sent to ${email}.`);
+    } catch (err) {
+      onNotify(formatFirebaseAuthError(err), 'error');
+    } finally {
+      setAdminUsersBusy(false);
     }
   }
 
@@ -1999,39 +2165,109 @@ export function PortalWorkspace({
                       </div>
                       <div>
                         <h3 className="text-base font-bold text-[#7C1D26]">
-                          Admin &amp; Content Manager Login
+                          School Admin &amp; Staff CMS Login
                         </h3>
                         <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                          Sign in with your authorized school Google Admin account (
-                          <span className="font-mono font-semibold text-slate-800">
-                            {GOOGLE_ADMIN_EMAIL}
-                          </span>
-                          ) to update Events &amp; Gallery, Transfer Certificates, CBSE Mandatory
-                          Disclosure, Branding &amp; Numbers, and Google Drive Sync.
+                          Sign in with your authorized Email &amp; Password or Google account to
+                          manage Gallery albums, Transfer Certificates, CBSE Disclosure, Branding,
+                          and Admission Inquiries.
                         </p>
                       </div>
                     </div>
 
-                    {authError && (
-                      <p
-                        role="alert"
-                        className="text-xs font-medium text-red-700 bg-red-50 border border-red-200 px-3.5 py-2.5 rounded-xl leading-relaxed"
+                    <form onSubmit={handleCloudEmailLogin} className="space-y-3.5">
+                      <div>
+                        <label
+                          htmlFor="cloud-admin-email"
+                          className="block text-sm font-medium text-slate-700 mb-1.5"
+                        >
+                          Email / User ID
+                        </label>
+                        <input
+                          id="cloud-admin-email"
+                          type="email"
+                          required
+                          autoComplete="username"
+                          value={cloudEmail}
+                          onChange={(e) => setCloudEmail(e.target.value)}
+                          placeholder="e.g. office@scajaunpur.in"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#7C1D26]"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="cloud-admin-password"
+                          className="block text-sm font-medium text-slate-700 mb-1.5"
+                        >
+                          Password
+                        </label>
+                        <PasswordInput
+                          id="cloud-admin-password"
+                          required
+                          value={cloudPassword}
+                          onChange={setCloudPassword}
+                          placeholder="Enter your password"
+                          autoComplete="current-password"
+                        />
+                      </div>
+
+                      {authError && (
+                        <div
+                          role="alert"
+                          className="text-xs font-medium text-red-700 bg-red-50 border border-red-200 px-3.5 py-2.5 rounded-xl leading-relaxed space-y-2"
+                        >
+                          <p>{authError}</p>
+                          {needsEmailVerification && (
+                            <button
+                              type="button"
+                              disabled={authBusy}
+                              onClick={handleResendVerification}
+                              className="inline-flex items-center px-3 py-1.5 rounded-lg bg-[#7C1D26] text-white text-xs font-semibold cursor-pointer"
+                            >
+                              Resend Verification Email
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={authBusy}
+                        className="w-full py-3 px-4 rounded-xl bg-[#F59E0B] hover:bg-amber-400 text-[#4E1016] font-bold text-sm transition-colors cursor-pointer disabled:opacity-60"
                       >
-                        {authError}
-                      </p>
-                    )}
+                        {authBusy ? 'Signing In...' : 'Sign In with Email & Password'}
+                      </button>
+
+                      <div className="text-right">
+                        <button
+                          type="button"
+                          disabled={authBusy}
+                          onClick={handleCloudPasswordReset}
+                          className="text-xs font-semibold text-[#7C1D26] hover:underline underline-offset-4 cursor-pointer"
+                        >
+                          Forgot password?
+                        </button>
+                      </div>
+                    </form>
+
+                    <div className="flex items-center gap-3 text-[11px] font-semibold text-slate-400">
+                      <span className="h-px flex-1 bg-slate-200" />
+                      <span>OR</span>
+                      <span className="h-px flex-1 bg-slate-200" />
+                    </div>
 
                     <button
                       type="button"
                       disabled={authBusy}
                       onClick={handleStaticGoogleLogin}
-                      className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#F59E0B] hover:bg-amber-400 text-[#4E1016] font-bold text-sm transition-colors cursor-pointer disabled:opacity-60"
+                      className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-semibold text-sm transition-colors cursor-pointer disabled:opacity-60"
                     >
-                      <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <ShieldCheck className="w-4 h-4 shrink-0 text-[#7C1D26]" aria-hidden="true" />
                       <span>
                         {authBusy
-                          ? 'Opening Google Admin Sign-In...'
-                          : 'Sign in with Google Admin'}
+                          ? 'Opening Google Sign-In...'
+                          : 'Continue with Google'}
                       </span>
                     </button>
                   </div>
@@ -2207,9 +2443,39 @@ export function PortalWorkspace({
                 </form>
               )}
             </div>
-          ) : cmsLoading || !cms ? (
+          ) : cmsLoading ? (
             <div className="py-12 text-center text-sm text-slate-500">
               Loading Admin CMS workspace...
+            </div>
+          ) : cmsError || !cms ? (
+            <div className="py-10 px-4 max-w-lg mx-auto text-center space-y-4">
+              <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-xs sm:text-sm text-red-800 break-words">
+                {cmsError || 'Unable to load Admin CMS workspace.'}
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setCmsReloadTick((n) => n + 1)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#7C1D26] hover:bg-[#4E1016] text-white text-xs font-semibold cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Retry</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (authToken === 'firebase-admin' || isStaticHost) {
+                      void signOutFirebaseAdmin().catch(() => {});
+                    }
+                    onAuthChange(null);
+                    setCms(null);
+                    setCmsError(null);
+                  }}
+                  className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                >
+                  Sign Out
+                </button>
+              </div>
             </div>
           ) : (
             <div>
@@ -3207,8 +3473,7 @@ export function PortalWorkspace({
                       ) : (
                         <div className="space-y-3">
                           <p className="text-xs text-slate-600 leading-relaxed">
-                            Sign in with your verified admin Google account (
-                            <span className="font-mono">{GOOGLE_ADMIN_EMAIL}</span>) to sync upload
+                            Sign in with your verified administrator Google account to sync upload
                             limits, gallery metadata, and Transfer Certificates to Firestore (DB:{' '}
                             <span className="font-mono text-[11px]">{FIREBASE_DATABASE_ID.slice(0, 18)}…</span>).
                           </p>
@@ -3229,6 +3494,120 @@ export function PortalWorkspace({
                       )}
                     </div>
                   </div>
+
+                  {/* Admin & Accountant Users (Multi-User Email + Password Login Manager) */}
+                  {firebaseUser && (
+                    <div className="rounded-2xl border border-slate-200 p-5 bg-white space-y-4">
+                      <div>
+                        <h3 className="text-base font-bold text-[#7C1D26] inline-flex items-center gap-2">
+                          <Users className="w-4 h-4" aria-hidden="true" />
+                          <span>Admin &amp; Accountant Login Accounts</span>
+                        </h3>
+                        <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                          Create separate <strong>Email &amp; Password</strong> logins for your
+                          school accountant, principal, or client so you never have to share your
+                          personal Gmail. (Enable <strong>Email/Password</strong> in Firebase
+                          Console → Authentication → Sign-in method once; new users must click the
+                          verification link sent to their email before first login.)
+                        </p>
+                      </div>
+
+                      <form
+                        onSubmit={handleCreateAdminUser}
+                        className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end rounded-xl bg-slate-50 border border-slate-200 p-4"
+                      >
+                        <div className="md:col-span-5">
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            New User Email / Login ID
+                          </label>
+                          <input
+                            type="email"
+                            required
+                            value={newAdminEmail}
+                            onChange={(e) => setNewAdminEmail(e.target.value)}
+                            placeholder="e.g. accountant@scajaunpur.in"
+                            className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm"
+                          />
+                        </div>
+                        <div className="md:col-span-4">
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            Temporary Password (min 6 chars)
+                          </label>
+                          <PasswordInput
+                            id="new-admin-temp-pwd"
+                            required
+                            value={newAdminPassword}
+                            onChange={setNewAdminPassword}
+                            placeholder="Set password"
+                            autoComplete="new-password"
+                          />
+                        </div>
+                        <div className="md:col-span-3">
+                          <button
+                            type="submit"
+                            disabled={adminUsersBusy}
+                            className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-xl bg-[#7C1D26] hover:bg-[#4E1016] text-white text-xs font-semibold cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                          >
+                            <Plus className="w-4 h-4" aria-hidden="true" />
+                            <span>{adminUsersBusy ? 'Creating...' : 'Create Login'}</span>
+                          </button>
+                        </div>
+                      </form>
+
+                      <div className="space-y-2">
+                        <p className="text-xs font-semibold text-slate-700">
+                          Added Admin Accounts ({adminUsers.length})
+                        </p>
+                        {adminUsersLoading ? (
+                          <p className="text-xs text-slate-500">Loading admin accounts...</p>
+                        ) : adminUsers.length === 0 ? (
+                          <p className="text-xs text-slate-500 border border-slate-200 rounded-xl p-3">
+                            No additional admin accounts created yet. Only the primary owner can log
+                            in right now.
+                          </p>
+                        ) : (
+                          <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl">
+                            {adminUsers.map((u) => (
+                              <div
+                                key={u.uid}
+                                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-slate-800 truncate">{u.email}</p>
+                                  {u.createdAt && (
+                                    <p className="text-[11px] text-slate-500">
+                                      Added {u.createdAt.slice(0, 10)}
+                                    </p>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <button
+                                    type="button"
+                                    disabled={adminUsersBusy}
+                                    onClick={() => handleSendResetForAdmin(u.email)}
+                                    className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[#7C1D26] font-semibold cursor-pointer"
+                                  >
+                                    Reset Password
+                                  </button>
+                                  {firebaseUser.uid !== u.uid && (
+                                    <button
+                                      type="button"
+                                      disabled={adminUsersBusy}
+                                      onClick={() => handleRemoveAdminUser(u)}
+                                      className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
+                                      aria-label={`Remove admin ${u.email}`}
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Google Sheets / Email Bridge + Archive + ERP */}
                   <form
@@ -3253,7 +3632,7 @@ export function PortalWorkspace({
                           type="text"
                           value={notificationEmail}
                           onChange={(e) => setNotificationEmail(e.target.value)}
-                          placeholder="e.g. manager.sca@gmail.com, niceShubhamg@gmail.com"
+                          placeholder="e.g. manager.sca@gmail.com, principal@scajaunpur.in"
                           className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm"
                         />
                         {notificationEmail.trim().toLowerCase() === 'info@scajaunpur.in' && (

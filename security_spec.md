@@ -2,7 +2,7 @@
 
 ## 1. Data Invariants
 1. **Default-Deny Catch-All**: Any path not explicitly matched is denied (`allow read, write: if false`).
-2. **Verified Admin Gate**: Admin privileges require `request.auth != null`, `request.auth.token.email_verified == true`, and either membership in `/admins/{uid}` or the bootstrapped verified owner email (`niceShubhamg@gmail.com`).
+2. **Verified Admin Gate**: Admin privileges require `request.auth != null`, `request.auth.token.email_verified == true`, and either membership in `/admins/{uid}` or the bootstrapped verified owner email (`shubherp@gmail.com`).
 3. **Upload Size Setting (`settings/school`)**: `maxUploadSizeKb` must strictly be `500` or `1024` (integers only). Public can `get`, only verified admins can `create`/`update`/`delete`.
 4. **No Base64 Blobs in Firestore**: All `image` and `scannedFileUrl` fields are capped at `500` characters (`<= 500` bytes).
 5. **PII Isolation (`inquiries`, `transferCertificates`, `admins`)**:
@@ -14,7 +14,7 @@
 
 ## 2. The "Dirty Dozen" Attack Payloads (All Must Return PERMISSION_DENIED)
 1. **Shadow Admin Self-Promotion**: Non-admin creates `/admins/attacker123` with `{ uid: "attacker123", email: "evil@test.com", role: "admin", createdAt: serverTimestamp() }`.
-2. **Email Spoofing Attack**: Token has `email: "niceShubhamg@gmail.com"` with `email_verified: false` updating `/settings/school`.
+2. **Email Spoofing Attack**: Token has `email: "shubherp@gmail.com"` with `email_verified: false` updating `/settings/school`.
 3. **Invalid Upload Limit**: Admin sets `settings/school.maxUploadSizeKb = 99999` (neither `500` nor `1024`).
 4. **Shadow Field Injection on Settings**: Admin writes `settings/school` with extra ghost field `isSuperFree: true`.
 5. **Poisoned Document ID**: Creating `/galleryItems/` with 200-char ID or invalid characters `bad$id!`.
